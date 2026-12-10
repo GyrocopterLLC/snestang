@@ -110,6 +110,14 @@ module snestang_top (
     output [SDRAM_ROW_WIDTH-1:0] O_sdram_addr,     // 11 bit multiplexed address bus
     output [SDRAM_DATA_WIDTH/8-1:0] O_sdram_dqm,       // 
     output [1:0] O_sdram_ba         // 4 banks
+
+`ifdef FASTROM_HW
+    // JTAG i/o for fast rom loading
+,   input   JTAG_TCK,
+    input   JTAG_TMS,
+    input   JTAG_TDI,
+    output  JTAG_TDO
+`endif
 );
 
 // Clock signals
@@ -275,6 +283,8 @@ wire pause_snes_for_frame_sync;
 
 wire [7:0] loader_do;
 wire loader_do_valid, loading, header_finished;
+wire loader_rewind;            // from iosys (0x23): move loader_addr back to resend a fast ROM packet
+wire [15:0] loader_rewind_len;
 
 reg [22:0] loader_addr = 0;
 
@@ -579,6 +589,10 @@ always @(posedge mclk) begin
             loader_addr <= loader_addr + 23'd1; 
             loader_do_r <= loader_do;
         end
+        // Resend of a fast ROM packet: the firmware rewinds by the (even) packet length,
+        // only between packets, so this never coincides with a byte strobe.
+        if (loading && loader_rewind)
+            loader_addr <= loader_addr - {7'd0, loader_rewind_len};
         if (loading & ~loading_r) begin
             loader_addr <= 0;
             loaded <= 0;
@@ -643,7 +657,9 @@ usb_hid_host usb_hid_host2 (
     .usb_dm(usb2_dn), .usb_dp(usb2_dp),
     .game_snes(joy2_usb), .typ(usb_type2), .conerr(usb_conerr2)
 );
+`ifndef FASTROM_DEBUG_PINS
 assign led = ~{joy2_usb[1:0], usb_type2, usb_conerr2, usb_type, usb_conerr};
+`endif
 `else
 assign joy2_usb = 12'h0;
 `endif
@@ -690,13 +706,91 @@ snes2hdmi s2h(
 `endif
 );
 
+// JTAG i/o
+wire oscclk; // Internal (210 MHz) oscillator, divided by 10 to 2.1 MHz
+
+wire jtagsel_n_en_req; // MCLK domain
+wire jtagsel_n_dis_req; // MCLK domain
+
+wire jtagsel_n_en_req_cdc; // oscclk domain
+wire jtagsel_n_dis_req_cdc; // oscclk domain
+
+wire jtagsel_n /*synthesis syn_keep=1*/; // oscclk domain
+wire jtagsel_n_status; // MCLK domain
+wire [6:0] fastrom_dbg_pins;
+
+`ifdef FASTROM_HW
+
+OSC
+#(
+    .FREQ_DIV(100) // 210 MHz / 100 = 2.1 MHz
+)
+internal_osc
+(
+    .OSCOUT(oscclk)
+);
+
+cdc_pulse jtagsel_en_cdc
+(
+    .rstn_i(resetn),
+    .clk_src_i(mclk),
+    .clk_dest_i(oscclk),
+    .pulse_src_i(jtagsel_n_en_req),
+    .pulse_dest_o(jtagsel_n_en_req_cdc)
+);
+
+cdc_pulse jtagsel_dis_cdc
+(
+    .rstn_i(resetn),
+    .clk_src_i(mclk),
+    .clk_dest_i(oscclk),
+    .pulse_src_i(jtagsel_n_dis_req),
+    .pulse_dest_o(jtagsel_n_dis_req_cdc)
+);
+
+jtagsel_timeout
+#(.TIMEOUT_MS(500))
+u_jtagsel_timeout
+(
+    .internal_osc_clk(oscclk),
+    .resetn(resetn),
+    .jtagsel_n_en_req(jtagsel_n_en_req_cdc),
+    .jtagsel_n_dis_req(jtagsel_n_dis_req_cdc),
+    .jtagsel_n(jtagsel_n)
+);
+
+cdc_dualff jtagsel_status_cdc
+(
+    .rstn_i(resetn),
+    .sig_src_i(jtagsel_n),
+    .clk_dest_i(mclk),
+    .sig_dest_o(jtagsel_n_status)
+);
+`else
+// FASTROM_HW not defined (bisect build): no internal oscillator, no jtagsel control, JTAG pins stay JTAG.
+// Also use src/boards/console_nofastrom.cst and turn off "Use JTAG as regular IO".
+assign jtagsel_n = 1'b1;
+assign jtagsel_n_status = 1'b0;
+wire JTAG_TCK = 1'b0, JTAG_TMS = 1'b0, JTAG_TDI = 1'b0;
+wire JTAG_TDO;
+`endif
+
 iosys_bl616 #(.CORE_ID(2), .FREQ(21_484_000)) iosys (
     .clk(mclk), .hclk(hclk), .resetn(resetn),
     .overlay(overlay), .overlay_x(overlay_x), .overlay_y(overlay_y),
     .overlay_color(overlay_color),
     .joy1(joy1_btns_ds2 | joy1_btns_snes | joy1_usb), .joy2(joy2_btns_ds2 | joy2_btns_snes | joy2_usb), .hid1(hid1), .hid2(hid2),
     .uart_tx(UART_TXD), .uart_rx(UART_RXD),
-    .rom_loading(loading), .rom_do(loader_do), .rom_do_valid(loader_do_valid)
+    .rom_loading(loading), .rom_do(loader_do), .rom_do_valid(loader_do_valid),
+    .rom_rewind(loader_rewind), .rom_rewind_len(loader_rewind_len),
+    .jtag_tms(JTAG_TMS),
+    .jtag_tck(JTAG_TCK),
+    .jtag_tdi(JTAG_TDI),
+    .jtag_tdo(JTAG_TDO),
+    .jtagsel_n_en_req(jtagsel_n_en_req),
+    .jtagsel_n_dis_req(jtagsel_n_dis_req),
+    .jtagsel_n_status(jtagsel_n_status),
+    .fastrom_dbg_pins(fastrom_dbg_pins)
 
 
 `ifdef LCD_DISPLAY
@@ -720,6 +814,15 @@ iosys_bl616 #(.CORE_ID(2), .FREQ(21_484_000)) iosys (
     .bsram_mon_wr(bsram_wr)
 `endif
 );
+
+`ifdef FASTROM_DEBUG_PINS
+// Fast ROM debug on the PMOD0 header instead of the LEDs (bit meanings in iosys_bl616.v):
+//   led[0] PMOD0_IO7  sample toggle (one per TCK edge)     led[4] PMOD0_IO3  fastrom_reset pulse
+//   led[1] PMOD0_IO6  start byte found                     led[5] PMOD0_IO2  fastrom_state == RECV
+//   led[2] PMOD0_IO5  FIFO write toggle                    led[6] PMOD0_IO1  rom_do_valid toggle
+//   led[3] PMOD0_IO4  FIFO overflowed                      led[7] PMOD0_IO0  cpu_req (toggles per SDRAM request)
+assign led = {cpu_req, fastrom_dbg_pins};
+`endif
 
 `ifdef LCD_DISPLAY
 
@@ -769,6 +872,9 @@ bsram_interface u_bsram(
 `endif
 
 `else       // VERILATOR
+
+assign loader_rewind = 1'b0;
+assign loader_rewind_len = 16'd0;
 
 // test loader with embedded rom
 test_loader test_loader (

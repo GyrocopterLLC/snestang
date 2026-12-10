@@ -14,6 +14,8 @@ create_generated_clock -name mclk -source [get_nets {fclk}] -divide_by 3 [get_ne
 create_clock -name hclk5 -period 2.694 -waveform {0 1.347} [get_nets {hclk5}]
 // hdmi pixel clock = tmds / 5 = 74.25 MHz
 create_generated_clock -name hclk -source [get_nets {hclk5}] -master_clock hclk5 -divide_by 5 [get_nets {hclk}]
+// internal oscillator / 100 = 2.1 MHz (jtagsel_timeout, fast ROM loading)
+create_clock -name oscclk -period 476.19 -waveform {0 238.095} [get_nets {oscclk}]
 
 // see start of sdram_snes.v for detailed timing of sdram
 // SNES to sdram, 3*fclk

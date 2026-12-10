@@ -39,6 +39,8 @@ module iosys_bl616 #(
     output [7:0] rom_loading,   // 0-to-1 loading starts, 1-to-0 loading is finished
     output reg [7:0] rom_do,        // first 64 bytes are snes header + 32 bytes after snes header 
     output reg rom_do_valid,        // strobe for rom_do
+    output reg rom_rewind = 0,      // 1-clk pulse: move the ROM load address back by rom_rewind_len bytes
+    output reg [15:0] rom_rewind_len = 0,
 
     // PCXT management interface
     output reg [15:0] mgmt_address,
@@ -78,7 +80,20 @@ module iosys_bl616 #(
 
     // UART interface
     input  uart_rx,
-    output uart_tx
+    output uart_tx,
+
+    // JTAG io takeover
+        // JTAG interface
+    input  jtag_tms,
+    input  jtag_tck,
+    input  jtag_tdi,
+    output jtag_tdo,
+    output reg jtagsel_n_en_req,
+    output reg jtagsel_n_dis_req,
+    input  jtagsel_n_status,
+
+    // Fast ROM debug outputs for a logic analyzer (see "Fast ROM debug" below)
+    output [6:0] fastrom_dbg_pins
 );
 
 localparam integer STR_LEN = 73; // number of characters in the config string
@@ -104,6 +119,26 @@ wire rx_valid;
 reg [7:0] tx_data;
 reg tx_valid;
 wire tx_ready;
+
+// JTAG signals
+reg fastrom_reset = 0;
+wire inner_jtag_tdo;
+wire [7:0] jtag_data_out;
+wire jtag_data_strobe;
+
+wire jtag_fifo_empty;
+wire jtag_fifo_full;
+wire jtag_dbg_take;
+wire jtag_dbg_aligned;
+wire [7:0] jtag_fifo_data;
+reg jtag_fifo_pop = 0;
+reg [15:0] fastrom_len = 0;
+reg [15:0] fastrom_rx_bytes = 0;
+
+// Fast ROM debug snapshot, returned by command 0x22 (layout at "Fast ROM debug" below)
+localparam integer FDBG_BYTES = 25;
+wire [8*FDBG_BYTES-1:0] fdbg_now;
+reg  [8*FDBG_BYTES-1:0] fdbg_snap;
 
 // synchronize uart_rx to clk
 reg uart_rx_r = 1, uart_rx_rr = 1;
@@ -144,6 +179,10 @@ localparam RECV_PARAM        = 7'b0010000; // receiving parameters
 localparam RECV_RESPONSE_REQ = 7'b0100000; // sending response
 localparam RECV_RESPONSE_ACK = 7'b1000000; // waiting for response sending to finish 
 reg [6:0] recv_state = RECV_IDLE;
+
+localparam FASTR_IDLE        = 2'b01;
+localparam FASTR_RECV        = 2'b10;
+reg [1:0] fastrom_state = FASTR_IDLE;
 
 // UART command buffer
 reg [7:0] cmd_reg;
@@ -222,6 +261,16 @@ assign     bsram_block_num = bsram_is_read ? bsram_block_num_read : bsram_block_
 // 0x0c <scancode>            send PS/2 scancode (len specified by frame header)
 // 0x0d <string>              debug printf. core ignores this.
 // 0x0e blocknum[15:0] <data> receive a block (512 bytes) of data to BSRAM memory
+// 0x20 <1=enable, 0=disable> (data_length[15:0])
+            // enable/disable jtag as i/o. Enabling always times out eventually, can resend "enable" to keep it alive
+            // First parameter enables jtag i/o as long as the value isn't zero
+            // Second (two-byte) parameter sets the expected data length in bytes.
+            // The second parameter can be skipped to just enable / disable jtag i/o.
+            // Without the second parameter, the core will not load any bytes to SDRAM.
+// 0x21                       request jtag i/o status
+// 0x23 n[15:0]               rewind the ROM load address by n bytes (n even), so a fast ROM
+//                            packet that failed verification can be sent again
+// 0x22                       request fast ROM debug counters (response type 0x22, see "Fast ROM debug")
 //
 // Response payloads from FPGA to BL616:
 // 0x01 core_id[7:0]          core ID
@@ -231,6 +280,9 @@ assign     bsram_block_num = bsram_is_read ? bsram_block_num_read : bsram_block_
 // 0x05 lba[15:0]             read a sector from disk (followed by command 0x0a)
 // 0x06 bsram_file_state[7:0] open (1) or close (0) bsram save file on fatfs
 // 0x07 blocknum[15:0] <data> send a block (512 bytes) of BSRAM data to bl616 for saving on fatfs
+
+// First parameter byte of a 0x20 frame: resets the fast ROM receiver and aborts any unfinished packet
+wire fastrom_abort = (recv_state == RECV_PARAM) && rx_valid && (cmd_reg == 8'h20) && (data_cnt == 0);
 
 // UART RX: command processing
 always @(posedge clk) begin
@@ -248,13 +300,25 @@ always @(posedge clk) begin
         we <= 0;
         cursor_x <= 0;
         cursor_y <= 0;
+        jtagsel_n_en_req <= 0;
+        jtagsel_n_dis_req <= 0;
+        jtag_fifo_pop <= 0;
+        fastrom_state <= FASTR_IDLE;
+        fastrom_reset <= 0;
+        fastrom_len <= 0;
+        fastrom_rx_bytes <= 0;
     end else begin
         rom_do_valid <= 0;
+        rom_rewind <= 0;
         we <= 0;
         mgmt_write <= 0;
         fdd_read_finish <= 0;
         mgmt_rx <= 0;
         kbd_data_valid <= 0;
+        jtagsel_n_en_req <= 0;
+        jtagsel_n_dis_req <= 0;
+        jtag_fifo_pop <= 0;
+        fastrom_reset <= 0;
 
         bsram_start_write <= 0;
         bsram_write_data_valid <= 0;
@@ -280,7 +344,11 @@ always @(posedge clk) begin
 
             RECV_CMD: if (rx_valid) begin
                 cmd_reg <= rx_data;
-                if (rx_data == 1 || rx_data == 2) 
+`ifdef FASTROM_HW
+                if (rx_data == 1 || rx_data == 2 || rx_data == 8'h21 || rx_data == 8'h22)
+`else
+                if (rx_data == 1 || rx_data == 2)   // no 0x21 reply: firmware uses the UART load path
+`endif
                     recv_state <= RECV_RESPONSE_REQ;    // request sending core id / config string
                 else if (len_reg > 1)
                     recv_state <= RECV_PARAM;
@@ -375,6 +443,34 @@ always @(posedge clk) begin
                             end
                         endcase
                     end
+                    'h23: begin                     // rewind ROM load address
+                        if (data_cnt == 0) rom_rewind_len[15:8] <= rx_data;
+                        if (data_cnt == 1) begin
+                            rom_rewind_len[7:0] <= rx_data;
+                            rom_rewind <= 1'b1;
+                        end
+                    end
+                    'h20: begin
+                        if(data_cnt == 0) begin
+                            if(rx_data == 8'h00) begin
+                                jtagsel_n_dis_req <= 1'b1;
+                            end else begin
+                                jtagsel_n_en_req <= 1'b1;
+                            end
+                            fastrom_reset <= 1'b1; // single cycle reset, is synchronized in ddrio and fifo
+                            fastrom_len <= 0;
+                            fastrom_state <= FASTR_IDLE;    // abort an unfinished packet (e.g. before a resend)
+                        end
+                        if(data_cnt == 1) begin
+                            // get the number of bytes in this transmission
+                            fastrom_len[15:8] <= rx_data;
+                        end
+                        if(data_cnt == 2) begin
+                            fastrom_len[7:0] <= rx_data;
+                            fastrom_rx_bytes <= 0;  // restart the count even if a previous transfer never finished
+                            fastrom_state <= FASTR_RECV;
+                        end
+                    end
                     default: begin
                         // unknown command: consume all data and return
                     end
@@ -383,7 +479,11 @@ always @(posedge clk) begin
 
             RECV_RESPONSE_REQ:                      // request to send config string
                 case (cmd_reg)
-                    1,2: begin                      // 1: core ID, 2: config string
+`ifdef FASTROM_HW
+                    1,2,8'h21,8'h22: begin                // 1: core ID, 2: config string, 0x21: jtag i/o status, 0x22: fast ROM debug
+`else
+                    1,2: begin
+`endif
                         response_type <= cmd_reg;
                         response_req ^= 1;
                         recv_state <= RECV_RESPONSE_ACK;
@@ -398,6 +498,29 @@ always @(posedge clk) begin
                 end
         endcase
         
+        case(fastrom_state)
+
+            FASTR_IDLE: begin
+                fastrom_rx_bytes <= 0;
+            end
+            FASTR_RECV: begin
+                // jtag_fifo_pop is registered, so the FIFO only sees it one cycle later:
+                // skip the cycle right after a pop, when empty/data still show the popped byte.
+                // no pop in the cycle a 0x20 frame aborts the packet (it also resets the FIFO)
+                if(!jtag_fifo_empty && !jtag_fifo_pop && !fastrom_abort) begin
+                    jtag_fifo_pop <= 1'b1;
+                    rom_do <= jtag_fifo_data;
+                    rom_do_valid <= 1'b1;
+                    fastrom_rx_bytes <= fastrom_rx_bytes + 1;
+                    if(fastrom_rx_bytes == (fastrom_len - 1)) begin   // this was the last byte
+                        fastrom_state <= FASTR_IDLE;
+                    end
+                end
+            end
+            default: begin
+                fastrom_state <= FASTR_IDLE;
+            end
+        endcase
     end
 end
 
@@ -408,6 +531,8 @@ localparam SEND_CONFIG_STRING = 2;
 localparam SEND_JOYPAD = 3;
 localparam SEND_FDD_WRITE = 4;
 localparam SEND_FDD_READ = 5;
+localparam SEND_JTAG_STATE = 8'h21;
+localparam SEND_FASTROM_DEBUG = 8'h22;
 
 `ifdef BSRAM_SAVE
 localparam SEND_SRM_FILESTATE = 6;
@@ -415,16 +540,16 @@ localparam SEND_SRM_DATA = 7;
 localparam SEND_HEADER = 8;
 localparam SEND_DONE = 9;
 
-reg [3:0] send_state, send_state_next;
+reg [7:0] send_state, send_state_next; // 8 bits: fast ROM states are the command bytes (0x21, 0x22)
 `else
 localparam SEND_HEADER = 6;
 localparam SEND_DONE = 7;
 
-reg [2:0] send_state, send_state_next;
+reg [7:0] send_state, send_state_next; // 8 bits: fast ROM states are the command bytes (0x21, 0x22)
 `endif
 
 // reg [$clog2(STR_LEN+1)-1:0] send_idx;
-reg [9:0]  send_idx;
+reg [9:0]  send_idx;           // BSRAM blocks send 514 bytes
 localparam JOY_UPDATE_INTERVAL = 50_000_000 / 50; // 20ms interval for 50Hz
 reg [$clog2(JOY_UPDATE_INTERVAL+1)-1:0] joy_timer;
 reg [15:0] joy1_reg;
@@ -478,6 +603,15 @@ always @(posedge clk) begin
                         send_state_next <= SEND_CORE_ID;
                         send_state <= SEND_HEADER;
                         resp_frame_len <= 2;
+                    end else if (response_type == 8'h21) begin
+                        send_state_next <= SEND_JTAG_STATE;
+                        send_state <= SEND_HEADER;
+                        resp_frame_len <= 2;
+                    end else if (response_type == 8'h22) begin
+                        send_state_next <= SEND_FASTROM_DEBUG;
+                        send_state <= SEND_HEADER;
+                        resp_frame_len <= FDBG_BYTES + 1;
+                        fdbg_snap <= fdbg_now;      // one consistent snapshot per response
                     end
                 end
 `ifdef BSRAM_SAVE
@@ -537,6 +671,28 @@ always @(posedge clk) begin
                     end
                 end
             end
+
+            SEND_JTAG_STATE: begin
+                if (tx_ready && ~tx_valid) begin
+                    tx_data <= {7'd0, jtagsel_n_status};
+                    tx_valid <= 1;
+                    send_state <= SEND_IDLE;
+                    response_ack <= response_req;
+                end
+            end
+
+            SEND_FASTROM_DEBUG: begin       // fdbg_snap, most significant byte first
+                if (tx_ready && ~tx_valid) begin
+                    tx_data <= fdbg_snap[8*(FDBG_BYTES - 1 - send_idx) +: 8];
+                    tx_valid <= 1;
+                    send_idx <= send_idx + 1;
+                    if (send_idx == FDBG_BYTES - 1) begin
+                        send_state <= SEND_IDLE;
+                        response_ack <= response_req;
+                    end
+                end
+            end
+
 
             SEND_JOYPAD: begin
                 if (tx_ready && ~tx_valid) begin
@@ -785,5 +941,217 @@ textdisp_2cyc #(.COLOR_LOGO(COLOR_LOGO)) disp_lcd (
 );
 
 `endif
+
+// Maybe change TDO to be a  error notification or something later.
+// But let's set it unused for now. Generally JTAG usage has a pull-down
+// so asserting it to 1 allows us to see when we have I/O control.
+assign inner_jtag_tdo = 1'b1;
+assign jtag_tdo = inner_jtag_tdo;
+
+`ifdef FASTROM_HW
+// The JTAG pins have no IOLOGIC, so they are oversampled in fabric with hclk
+// (74.25 MHz, free running). See fastrom_ddrio.sv for the timing budget.
+fastrom_ddrio #(.START_BYTE(8'hB8), .SAMPLE_DELAY(1)) u_jtag_pins_ddr
+(
+    .resetn(!fastrom_reset),
+    .clk(hclk),
+    .tck(jtag_tck),
+    .d0(jtag_tdi),
+    .d1(jtag_tms),
+    .byte_rx(jtag_data_out),
+    .byte_strobe(jtag_data_strobe),
+    .dbg_take(jtag_dbg_take),
+    .dbg_aligned(jtag_dbg_aligned)
+);
+
+cdc_fifo_ssram #(
+    .RD_D_SIZE(8),
+    .WR_D_SIZE(8),
+    .RD_DEPTH(32),
+    .WR_DEPTH(32)
+)
+u_jtag_pins_fifo
+(
+    .Data(jtag_data_out),
+    .WrClk(hclk),
+    .RdClk(clk),
+    .WrEn(jtag_data_strobe),
+    .RdEn(jtag_fifo_pop),
+    .Reset(fastrom_reset),
+    .AlmostEmptySetTh(1),
+    .AlmostEmptyClrTh(2),
+    .AlmostFullSetTh(30),
+    .AlmostFullClrTh(29),
+    .Wnum(),
+    .Rnum(),
+    .Almost_Empty(),
+    .Almost_Full(),
+    .Q(jtag_fifo_data),
+    .Empty(jtag_fifo_empty),
+    .Full(jtag_fifo_full)
+);
+`else
+// FASTROM_HW not defined: no receiver, no FIFO, no debug counters (bisect build)
+assign jtag_data_out = 8'd0;
+assign jtag_data_strobe = 1'b0;
+assign jtag_dbg_take = 1'b0;
+assign jtag_dbg_aligned = 1'b0;
+assign jtag_fifo_data = 8'd0;
+assign jtag_fifo_empty = 1'b1;
+assign jtag_fifo_full = 1'b0;
+`endif
+
+// ---------------------------------------------------------------------------
+// Fast ROM debug
+// ---------------------------------------------------------------------------
+// Command 0x22 returns a 25-byte snapshot (multi-byte fields big endian).
+// "Packet" fields restart at every 0x20 frame (fastrom_reset); "load" fields
+// restart when rom_loading goes from 0 to non-zero (command 0x06).
+//   [0]      flags: bit0 jtagsel_n_status, bit1 start byte found, bit2 FIFO overflowed,
+//                   bit3 fastrom_state == RECV, bit4 rom_loading != 0
+//   [1:2]    packet: 2-bit samples taken (one per TCK edge)
+//   [3:4]    packet: bytes written into the FIFO
+//   [5:6]    packet: bytes popped from the FIFO to rom_do
+//   [7:8]    packet: fastrom_len (from the 0x20 frame)
+//   [9:12]   packet: CRC-32 of the popped bytes
+//   [13:16]  load:   rom_do bytes (all paths: 0x07 UART and fast)
+//   [17:20]  load:   CRC-32 of those rom_do bytes
+//   [21:22]  load:   0x20 frames carrying a length
+//   [23:24]  load:   0x23 rewinds
+// CRC-32 is the zlib/IEEE one (reflected 0xEDB88320, init and final xor 0xFFFFFFFF).
+// For a firmware packet of N bytes expect: samples 16 + 4N + 64, writes N + 16, pops N.
+//
+// fastrom_dbg_pins (toggles are used for events so a 50-100 MHz analyzer sees each one):
+//   [0] toggles per sample taken (hclk) -- one per TCK edge, ~15-40 ns after it
+//   [1] start byte found (hclk)
+//   [2] toggles per byte written into the FIFO (hclk)
+//   [3] FIFO overflowed since the last 0x20 frame (hclk)
+//   [4] fastrom_reset, one clk pulse per 0x20 frame (clk)
+//   [5] fastrom_state == RECV (clk)
+//   [6] toggles per rom_do_valid strobe, any path (clk)
+
+function [31:0] crc32_byte(input [31:0] crc, input [7:0] d);
+    integer i;
+    reg [31:0] c;
+    begin
+        c = crc ^ {24'd0, d};
+        for (i = 0; i < 8; i = i + 1)
+            c = c[0] ? ((c >> 1) ^ 32'hEDB88320) : (c >> 1);
+        crc32_byte = c;
+    end
+endfunction
+
+function [15:0] bin2gray(input [15:0] b);
+    bin2gray = b ^ (b >> 1);
+endfunction
+
+function [15:0] gray2bin(input [15:0] g);
+    integer i;
+    begin
+        gray2bin[15] = g[15];
+        for (i = 14; i >= 0; i = i - 1)
+            gray2bin[i] = gray2bin[i+1] ^ g[i];
+    end
+endfunction
+
+`ifdef FASTROM_HW
+// hclk domain: counted where the events happen, passed to clk as Gray code
+// (events are >= 3 hclk apart, so at most one bit changes per clk sample).
+reg [1:0]  fdbg_hrst_sync = 2'b00;
+always @(posedge hclk or posedge fastrom_reset)
+    if (fastrom_reset) fdbg_hrst_sync <= 2'b11;
+    else               fdbg_hrst_sync <= {fdbg_hrst_sync[0], 1'b0};
+wire fdbg_hrst = fdbg_hrst_sync[1];
+
+reg [15:0] fdbg_samples_h = 0, fdbg_samples_gray = 0;
+reg [15:0] fdbg_writes_h = 0, fdbg_writes_gray = 0;
+reg        fdbg_overflow_h = 0, fdbg_take_tgl = 0, fdbg_write_tgl = 0;
+always @(posedge hclk or posedge fdbg_hrst) begin
+    if (fdbg_hrst) begin
+        fdbg_samples_h <= 0; fdbg_samples_gray <= 0;
+        fdbg_writes_h <= 0;  fdbg_writes_gray <= 0;
+        fdbg_overflow_h <= 0;
+        fdbg_take_tgl <= 0;  fdbg_write_tgl <= 0;
+    end else begin
+        if (jtag_dbg_take) begin
+            fdbg_samples_h <= fdbg_samples_h + 1'd1;
+            fdbg_samples_gray <= bin2gray(fdbg_samples_h + 1'd1);
+            fdbg_take_tgl <= ~fdbg_take_tgl;
+        end
+        if (jtag_data_strobe) begin
+            fdbg_writes_h <= fdbg_writes_h + 1'd1;
+            fdbg_writes_gray <= bin2gray(fdbg_writes_h + 1'd1);
+            fdbg_write_tgl <= ~fdbg_write_tgl;
+            if (jtag_fifo_full) fdbg_overflow_h <= 1'b1;
+        end
+    end
+end
+
+// clk domain
+reg [15:0] fdbg_samples_s1 = 0, fdbg_samples_s2 = 0, fdbg_writes_s1 = 0, fdbg_writes_s2 = 0;
+reg [1:0]  fdbg_aligned_s = 0, fdbg_overflow_s = 0;
+reg [15:0] fdbg_pops = 0;
+reg [31:0] fdbg_pkt_crc = 32'hFFFFFFFF;
+reg [31:0] fdbg_load_bytes = 0;
+reg [31:0] fdbg_load_crc = 32'hFFFFFFFF;
+reg [15:0] fdbg_load_packets = 0;
+reg [15:0] fdbg_load_rewinds = 0;
+reg        fdbg_loading_r = 0;
+reg        fdbg_rom_tgl = 0;
+always @(posedge clk) begin
+    fdbg_samples_s1 <= fdbg_samples_gray; fdbg_samples_s2 <= fdbg_samples_s1;
+    fdbg_writes_s1 <= fdbg_writes_gray;   fdbg_writes_s2 <= fdbg_writes_s1;
+    fdbg_aligned_s <= {fdbg_aligned_s[0], jtag_dbg_aligned};
+    fdbg_overflow_s <= {fdbg_overflow_s[0], fdbg_overflow_h};
+
+    // packet: bytes popped to rom_do (rom_do_valid and jtag_fifo_pop are set together)
+    if (fastrom_reset) begin
+        fdbg_pops <= 0;
+        fdbg_pkt_crc <= 32'hFFFFFFFF;
+    end else if (rom_do_valid && jtag_fifo_pop) begin
+        fdbg_pops <= fdbg_pops + 1'd1;
+        fdbg_pkt_crc <= crc32_byte(fdbg_pkt_crc, rom_do);
+    end
+
+    // load: everything on rom_do since loading started
+    fdbg_loading_r <= |rom_loading_reg;
+    if (|rom_loading_reg && !fdbg_loading_r) begin
+        fdbg_load_bytes <= 0;
+        fdbg_load_crc <= 32'hFFFFFFFF;
+        fdbg_load_packets <= 0;
+        fdbg_load_rewinds <= 0;
+    end else begin
+        if (rom_do_valid) begin
+            fdbg_load_bytes <= fdbg_load_bytes + 1'd1;
+            fdbg_load_crc <= crc32_byte(fdbg_load_crc, rom_do);
+            fdbg_rom_tgl <= ~fdbg_rom_tgl;
+        end
+        if (recv_state == RECV_PARAM && cmd_reg == 8'h20 && rx_valid && data_cnt == 2)
+            fdbg_load_packets <= fdbg_load_packets + 1'd1;
+        if (rom_rewind)
+            fdbg_load_rewinds <= fdbg_load_rewinds + 1'd1;
+    end
+end
+
+assign fdbg_now = {
+    {3'd0, |rom_loading_reg, fastrom_state == FASTR_RECV, fdbg_overflow_s[1], fdbg_aligned_s[1], jtagsel_n_status},
+    gray2bin(fdbg_samples_s2),
+    gray2bin(fdbg_writes_s2),
+    fdbg_pops,
+    fastrom_len,
+    ~fdbg_pkt_crc,
+    fdbg_load_bytes,
+    ~fdbg_load_crc,
+    fdbg_load_packets,
+    fdbg_load_rewinds
+};
+
+assign fastrom_dbg_pins = {fdbg_rom_tgl, fastrom_state == FASTR_RECV, fastrom_reset,
+                           fdbg_overflow_h, fdbg_write_tgl, jtag_dbg_aligned, fdbg_take_tgl};
+`else
+assign fdbg_now = 0;
+assign fastrom_dbg_pins = 7'd0;
+`endif
+
 
 endmodule
