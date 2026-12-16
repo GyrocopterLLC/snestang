@@ -45,7 +45,9 @@ snes2lcd(
     input           OVERLAY,
     output [7:0]    OVERLAY_X,
     output [7:0]    OVERLAY_Y,
-    input [14:0]    OVERLAY_COLOR
+    input [14:0]    OVERLAY_COLOR,
+    input           TOAST,          // per-line: this line is in the toast band
+    input [1:0]     TOAST_BG        // toast background mode (quasi-static)
 );
 
 localparam  SNES_H =        256,
@@ -344,15 +346,31 @@ assign OVERLAY_Y = yout;
 
 reg [23:0] rgb_out;
 
-always @(posedge LCD_PIXELCLK) begin
-    if(active) begin
-        if(OVERLAY)
-            rgb_out <= {OVERLAY_COLOR[4:0],3'b0,OVERLAY_COLOR[9:5],3'b0,OVERLAY_COLOR[14:10],3'b0};
-        else
-            rgb_out <= {memr_data[4:0], 3'b0, memr_data[9:5], 3'b0, memr_data[14:10], 3'b0};
-    end else begin
-        rgb_out <= 24'h303030;
+// Toast background modes (toast_bg), see iosys_bl616.v command 0x24
+//   0: black   1: none (font pixels only)   2: game dimmed to 1/2   3: game dimmed to 1/4
+// Overlay background pixels are color 0 (textdisp COLOR_BACK), anything else is text/logo.
+reg [14:0] px;
+always @* begin
+    px = memr_data;
+    if(OVERLAY)
+        px = OVERLAY_COLOR;
+    else if(TOAST) begin
+        if(OVERLAY_COLOR != 15'd0)
+            px = OVERLAY_COLOR;
+        else case(TOAST_BG)
+            2'd0: px = 15'd0;
+            2'd1: px = memr_data;
+            2'd2: px = (memr_data >> 1) & 15'b01111_01111_01111;
+            2'd3: px = (memr_data >> 2) & 15'b00111_00111_00111;
+        endcase
     end
+end
+
+always @(posedge LCD_PIXELCLK) begin
+    if(active)
+        rgb_out <= {px[4:0], 3'b0, px[9:5], 3'b0, px[14:10], 3'b0};
+    else
+        rgb_out <= 24'h303030;
 end
 
 assign LCD_VSYNC = (cy < LCD_VPW) && lcd_output_state != 2'b00;

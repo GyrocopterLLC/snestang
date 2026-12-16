@@ -14,8 +14,15 @@
 // and turn off Configuration > Dual-Purpose Pin > "Use JTAG as regular IO".
 `define FASTROM_HW
 
+// Full speed usb support developed by m1nl (https://github.com/m1nl/usb_hid_host)
+`define USB_FULL_SPEED
+
 // Fast ROM loading debug signals on PMOD0 instead of the LEDs (see snestang_top.v)
 // `define FASTROM_DEBUG_PINS
+
+// Switch to newer version of Gowin IDE generated PLLs.
+// This should stop the "VCO frequency out of range" warning during PnR.
+`define USE_PLL_INIT
 
 `define LCD_DISPLAY
 `define EXTERNAL_AUDIO

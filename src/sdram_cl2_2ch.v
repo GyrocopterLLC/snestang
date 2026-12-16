@@ -174,15 +174,29 @@ reg  [2:0] next_oe;
 reg clkref_r;
 always @(posedge clk) clkref_r <= clkref;
 
-// reg        refresh;
-reg [8:0]  refresh_cnt;
-reg        need_refresh = 1'b0;
+// Refresh scheduling
+// refresh_cnt free-runs with a period of RFRSH_CYCLES and each wrap adds one owed refresh.
+// A refresh is issued at cycle[2] whenever one is owed and the slot is free (refresh_now),
+// so a refresh can be postponed by busy slots but never lost. Because the period is fixed
+// rather than measured from the last refresh, late refreshes are made up and the average
+// rate stays at one per RFRSH_CYCLES. Up to 15 can be owed (JEDEC allows postponing 8).
+reg [8:0]  refresh_cnt = 0;
+reg [3:0]  refresh_owed = 0;
+wire       refresh_tick = refresh_cnt == RFRSH_CYCLES - 1'd1;
+wire       refresh_now;
 
 always @(posedge clk) begin
-	if (refresh_cnt == 0)
-		need_refresh <= 0;
-	else if (refresh_cnt == RFRSH_CYCLES)
-		need_refresh <= 1;
+    if (~normal) begin
+        refresh_cnt <= 0;
+        refresh_owed <= 0;
+    end else begin
+        refresh_cnt <= refresh_tick ? 9'd0 : refresh_cnt + 1'd1;
+        case ({refresh_tick, refresh_now})
+        2'b10: if (~&refresh_owed) refresh_owed <= refresh_owed + 1'd1;
+        2'b01: refresh_owed <= refresh_owed - 1'd1;
+        default: ;      // 2'b11: one owed and one paid, no change
+        endcase
+    end
 end
 
 // ROM: bank 0,1
@@ -238,8 +252,19 @@ always @* begin
 	end
 end
 
+// Refresh in the bank 2 RAS slot when there is no ARAM request and no bank 0/1 access
+// is in flight (all banks must be idle for auto refresh)
+assign refresh_now = normal && cycle[2] && next_port[1] == PORT_NONE
+                     && !we_latch[0] && !oe_latch[0] && !we_latch[1] && !oe_latch[1]
+                     && refresh_owed != 0;
+
 reg [7:0] bsram_dout_reg;
-assign bsram_dout = (cycle[4] && oe_latch[0] && port[0] == PORT_BSRAM) ? (ds[0][0] ? dq_in[7:0] : dq_in[15:8]) : bsram_dout_reg;
+// The combinational bypass that was here (dq_in during cycle[4]) is never sampled by mclk:
+// cycle[4] spans [mclk edge, mclk edge + 1 fclk), so the next mclk edge always sees
+// bsram_dout_reg, which is loaded at the end of cycle[4] with the same value.
+// It only added logic to the fclk->mclk paths. Read data now comes from the register
+// alone, like cpu_port0/1, rv_dout and aram_dout (2 fclk before the next mclk edge).
+assign bsram_dout = bsram_dout_reg;
 
 //
 // SDRAM state machine
@@ -297,8 +322,7 @@ always @(posedge clk) begin
                 cycle <= 12'b0000_0010_0000;
             else
                 cycle[5:0] <= {cycle[4:0], cycle[5]};
-            refresh_cnt <= refresh_cnt + 1'd1;
-            
+
             // RAS
             // bank 0,1 - ROM, WRAM, BSRAM and RV
             if (cycle[0]) begin
@@ -324,9 +348,7 @@ always @(posedge clk) begin
                 if (next_port[1] != PORT_NONE) begin 
                     cmd <= CMD_BankActivate; 
                     aram_req_ack <= aram_req; 
-                end else if (!we_latch[0] && !oe_latch[0] && !we_latch[1] && !oe_latch[1] && need_refresh) begin
-                    // refresh <= 1'b1;
-                    refresh_cnt <= 0;
+                end else if (refresh_now) begin
                     cmd <= CMD_AutoRefresh;
                     total_refresh <= total_refresh + 1;
                 end

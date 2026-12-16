@@ -186,16 +186,25 @@ gowin_pll_snes pll_snes (
     .clkout0(mclk),             // 21.4844
     .clkout1(fclk),
     .clkout2(fclk_p),
+`ifdef USE_PLL_INIT
+    .init_clk(sys_clk),
+`endif
     .clkin(sys_clk)             // 50 Mhz input
 );
 
 // HDMI clocks
 gowin_pll_27 pll_27 (
     .clkin(sys_clk),
+`ifdef USE_PLL_INIT
+    .init_clk(sys_clk),
+`endif
     .clkout0(clk27)
 );
 gowin_pll_hdmi pll_hdmi (
     .clkin(clk27),              // 27 Mhz input
+`ifdef USE_PLL_INIT
+    .init_clk(sys_clk),
+`endif
     .clkout0(hclk5), .clkout1(hclk)
 );
 
@@ -328,6 +337,41 @@ parameter USE_GSU=0;
 // parameter USE_GSU=1;
 // `endif
 
+
+// SDRAM for SNES ROM, WRAM and ARAM
+wire [15:0] cpu_port0;
+wire [15:0] cpu_port1;
+reg         cpu_port;
+
+reg         cpu_req;
+reg  [1:0]  cpu_ds;
+reg [15:0]  cpu_din;
+reg [22:0]  cpu_addr; 
+reg         cpu_we;
+
+wire [22:0] rom_addr = loading ? loader_addr : ROM_ADDR[22:0];
+reg [22:0]  rom_addr_sd;
+
+reg [16:0]  wram_addr_sd;
+reg         wram_wr_r, wram_rd_r;
+
+reg         bsram_req, bsram_we;
+reg [19:0]  bsram_addr;
+reg [7:0]   bsram_din;
+wire [7:0]  bsram_dout;
+wire        bsram_rd = ~BSRAM_CE_N & (~BSRAM_RD_N || rom_type[7:4] == 4'hC);
+wire        bsram_wr = ~BSRAM_CE_N & ~BSRAM_WE_N;
+reg         bsram_rd_r, bsram_wr_r;
+
+wire        aram_rd = ~ARAM_CE_N & ~ARAM_OE_N;
+wire        aram_wr = ~ARAM_CE_N & ~ARAM_WE_N;
+reg [15:0]  aram_addr_sd;
+reg         aram_rd_r, aram_wr_r;
+reg         aram_req;
+
+wire        DOT_CLK_CE;
+assign      O_sdram_clk = fclk_p;
+
 `ifndef DISABLE_SNES
 main #(.USE_DSPn(USE_DSPn), .USE_GSU(USE_GSU)) main (
     .MCLK(mclk), .RESET_N(resetn & ~loading), .ENABLE(enable), 
@@ -370,40 +414,6 @@ main #(.USE_DSPn(USE_DSPn), .USE_GSU(USE_GSU)) main (
     .DBG_DAT_OUT(dbg_dat_out), .DBG_BREAK(dbg_break)
 );
 `endif
-
-// SDRAM for SNES ROM, WRAM and ARAM
-wire [15:0] cpu_port0;
-wire [15:0] cpu_port1;
-reg         cpu_port;
-
-reg         cpu_req;
-reg  [1:0]  cpu_ds;
-reg [15:0]  cpu_din;
-reg [22:0]  cpu_addr; 
-reg         cpu_we;
-
-wire [22:0] rom_addr = loading ? loader_addr : ROM_ADDR[22:0];
-reg [22:0]  rom_addr_sd;
-
-reg [16:0]  wram_addr_sd;
-reg         wram_wr_r, wram_rd_r;
-
-reg         bsram_req, bsram_we;
-reg [19:0]  bsram_addr;
-reg [7:0]   bsram_din;
-wire [7:0]  bsram_dout;
-wire        bsram_rd = ~BSRAM_CE_N & (~BSRAM_RD_N || rom_type[7:4] == 4'hC);
-wire        bsram_wr = ~BSRAM_CE_N & ~BSRAM_WE_N;
-reg         bsram_rd_r, bsram_wr_r;
-
-wire        aram_rd = ~ARAM_CE_N & ~ARAM_OE_N;
-wire        aram_wr = ~ARAM_CE_N & ~ARAM_WE_N;
-reg [15:0]  aram_addr_sd;
-reg         aram_rd_r, aram_wr_r;
-reg         aram_req;
-
-wire        DOT_CLK_CE;
-assign      O_sdram_clk = fclk_p;
 
 // Generate SDRAM signals
 always @(posedge mclk) begin
@@ -634,29 +644,124 @@ assign joy2_btns_ds2 = 12'h0;
 `endif
 
 `ifdef USB1
-wire clk12;
-wire pll_lock_12;
-wire usb_conerr;
-wire [1:0] usb_type;
-pll_12 pll12(.clkin(sys_clk), .clkout0(clk12), .lock(pll_lock_12));
-usb_hid_host usb_hid_host (
-    .usbclk(clk12), .usbrst_n(pll_lock_12),
-    .usb_dm(usb1_dn), .usb_dp(usb1_dp),
-    .typ(usb_type), .conerr(usb_conerr),
-    .game_snes(joy1_usb)
-);
+`ifdef USB_FULL_SPEED
+wire clk60;
+    wire pll_lock_60;
+    reg [1:0] usb_reset_sync;
+    wire usb_reset;
+    
+    pll_60 pll60(.init_clk(sys_clk), .clkin(sys_clk), .clkout0(clk60), .lock(pll_lock_60));
+
+    always @(posedge clk60 or negedge pll_lock_60) begin
+        if(!pll_lock_60) begin
+            usb_reset_sync <= 2'b11;
+        end else begin
+            usb_reset_sync <= {usb_reset_sync[0], 1'b0};
+        end
+    end
+
+    assign usb_reset = usb_reset_sync[1];
+
+    wire usb_conerr;
+    wire [1:0] usb_type;
+    wire usb1_oe;
+    wire usb1_dm_o, usb1_dp_o;
+    wire [9:0] usb1_rom_addr;
+    wire [3:0] usb1_rom_dout;
+    wire usb1_rom_en;
+    wire game1_l, game1_r, game1_u, game1_d, game1_a, game1_b, game1_x, game1_y, game1_sel, game1_sta;
+    wire [3:0] game1_extra; // {L2, L1, R2, R1}
+
+    assign usb1_dn = usb1_oe ? usb1_dm_o : 1'bz;
+    assign usb1_dp = usb1_oe ? usb1_dp_o : 1'bz;
+
+    usb_hid_host #(.FULL_SPEED(1)) usb_hid_host (
+        .clk(clk60), .reset(usb_reset), .cs(1'b1),
+        .usb_dm_i(usb1_dn), .usb_dp_i(usb1_dp),
+        .usb_dm_o(usb1_dm_o), .usb_dp_o(usb1_dp_o), .usb_oe(usb1_oe),
+        .typ(usb_type), .full_report(),
+        .connerr(usb_conerr), .busy(),
+        .key_modifiers(),
+        .key_0(), .key_1(), .key_2(),
+        .key_3(), .key_4(), .key_5(),
+        .mouse_btn(), .mouse_dx(), .mouse_dy(),
+        .game_l(game1_l), .game_r(game1_r), .game_u(game1_u), .game_d(game1_d),
+        .game_a(game1_a), .game_b(game1_b), .game_x(game1_x), .game_y(game1_y),
+        .game_sel(game1_sel), .game_sta(game1_sta), .game_extra(game1_extra),
+        .dbg_hid_report(), .dbg_hid_regs(),
+        .rom_addr(usb1_rom_addr), .rom_dout(usb1_rom_dout), .rom_en(usb1_rom_en)
+    );
+
+    usb_hid_host_rom usb_rom_1 (
+        .clk(clk60), .addr(usb1_rom_addr), .dout(usb1_rom_dout), .en(usb1_rom_en)
+    );
+    // Rb Lb X A R L D U Sel Sta Y B
+    assign joy1_usb = {game1_extra[0], game1_extra[2], game1_x, game1_a, game1_r, game1_l, game1_d, game1_u, game1_sta, game1_sel, game1_y, game1_b};
+
+`else
+    wire clk12;
+    wire pll_lock_12;
+    wire usb_conerr;
+    wire [1:0] usb_type;
+    pll_12 pll12(.clkin(sys_clk), .clkout0(clk12), .lock(pll_lock_12));
+    usb_hid_host usb_hid_host (
+        .usbclk(clk12), .usbrst_n(pll_lock_12),
+        .usb_dm(usb1_dn), .usb_dp(usb1_dp),
+        .typ(usb_type), .conerr(usb_conerr),
+        .game_snes(joy1_usb)
+    );
+`endif
 `else
 assign joy1_usb = 12'h0;
 `endif
 
 `ifdef USB2
-wire usb_conerr2;
-wire [1:0] usb_type2;   
-usb_hid_host usb_hid_host2 (
-    .usbclk(clk12), .usbrst_n(pll_lock_12),
-    .usb_dm(usb2_dn), .usb_dp(usb2_dp),
-    .game_snes(joy2_usb), .typ(usb_type2), .conerr(usb_conerr2)
-);
+`ifdef USB_FULL_SPEED
+
+    wire usb_conerr2;
+    wire [1:0] usb_type2;
+    wire usb2_oe;
+    wire usb2_dm_o, usb2_dp_o;
+    wire [9:0] usb2_rom_addr;
+    wire [3:0] usb2_rom_dout;
+    wire usb2_rom_en;
+    wire game2_l, game2_r, game2_u, game2_d, game2_a, game2_b, game2_x, game2_y, game2_sel, game2_sta;
+    wire [3:0] game2_extra; // {L2, L1, R2, R1}
+
+    assign usb2_dn = usb2_oe ? usb2_dm_o : 1'bz;
+    assign usb2_dp = usb2_oe ? usb2_dp_o : 1'bz;
+
+    usb_hid_host #(.FULL_SPEED(1)) usb_hid_host2 (
+        .clk(clk60), .reset(usb_reset), .cs(1'b1),
+        .usb_dm_i(usb2_dn), .usb_dp_i(usb2_dp),
+        .usb_dm_o(usb2_dm_o), .usb_dp_o(usb2_dp_o), .usb_oe(usb2_oe),
+        .typ(usb_type2), .full_report(),
+        .connerr(usb_conerr2), .busy(),
+        .key_modifiers(),
+        .key_0(), .key_1(), .key_2(),
+        .key_3(), .key_4(), .key_5(),
+        .mouse_btn(), .mouse_dx(), .mouse_dy(),
+        .game_l(game2_l), .game_r(game2_r), .game_u(game2_u), .game_d(game2_d),
+        .game_a(game2_a), .game_b(game2_b), .game_x(game2_x), .game_y(game2_y),
+        .game_sel(game2_sel), .game_sta(game2_sta), .game_extra(game2_extra),
+        .dbg_hid_report(), .dbg_hid_regs(),
+        .rom_addr(usb2_rom_addr), .rom_dout(usb2_rom_dout), .rom_en(usb2_rom_en)
+    );
+
+    usb_hid_host_rom usb_rom_2 (
+        .clk(clk60), .addr(usb2_rom_addr), .dout(usb2_rom_dout), .en(usb2_rom_en)
+    );
+    // Rb Lb X A R L D U Sel Sta Y B
+    assign joy2_usb = {game2_extra[0], game2_extra[2], game2_x, game2_a, game2_r, game2_l, game2_d, game2_u, game2_sta, game2_sel, game2_y, game2_b};
+`else
+    wire usb_conerr2;
+    wire [1:0] usb_type2;   
+    usb_hid_host usb_hid_host2 (
+        .usbclk(clk12), .usbrst_n(pll_lock_12),
+        .usb_dm(usb2_dn), .usb_dp(usb2_dp),
+        .game_snes(joy2_usb), .typ(usb_type2), .conerr(usb_conerr2)
+    );
+`endif
 `ifndef FASTROM_DEBUG_PINS
 assign led = ~{joy2_usb[1:0], usb_type2, usb_conerr2, usb_type, usb_conerr};
 `endif
@@ -684,6 +789,11 @@ wire [14:0] lcd_overlay_color;
 wire [7:0] lcd_overlay_x;
 wire [7:0] lcd_overlay_y;
 
+wire       toast;               // from iosys (0x24): this line is in the toast band (hclk)
+wire       lcd_toast;           // same for the LCD (lcd_clk)
+wire [1:0] toast_bg;            // toast background mode (hclk)
+wire [1:0] lcd_toast_bg;        // same (lcd_clk)
+
 wire [7:0] dbg_dat_out_loader;
 `ifdef EXTERNAL_AUDIO
 wire audio_clock_hdmi;
@@ -695,7 +805,7 @@ snes2hdmi s2h(
     .dotclk(dotclk), .hblank(~hblankn),.vblank(~vblankn),.rgb5(rgb_out),
     .xs(x_out), .ys(y_out), 
     .overlay(overlay), .overlay_x(overlay_x), .overlay_y(overlay_y),
-    .overlay_color(overlay_color), 
+    .overlay_color(overlay_color), .toast(toast), .toast_bg(toast_bg),
     .audio_l(audio_l), .audio_r(audio_r), .audio_ready(audio_ready), .audio_en(audio_en),
     .clk_pixel(hclk),.clk_5x_pixel(hclk5),.locked(1'b1),
     .tmds_clk_n(tmds_clk_n), .tmds_clk_p(tmds_clk_p),
@@ -778,7 +888,7 @@ wire JTAG_TDO;
 iosys_bl616 #(.CORE_ID(2), .FREQ(21_484_000)) iosys (
     .clk(mclk), .hclk(hclk), .resetn(resetn),
     .overlay(overlay), .overlay_x(overlay_x), .overlay_y(overlay_y),
-    .overlay_color(overlay_color),
+    .overlay_color(overlay_color), .toast(toast), .toast_bg(toast_bg),
     .joy1(joy1_btns_ds2 | joy1_btns_snes | joy1_usb), .joy2(joy2_btns_ds2 | joy2_btns_snes | joy2_usb), .hid1(hid1), .hid2(hid2),
     .uart_tx(UART_TXD), .uart_rx(UART_RXD),
     .rom_loading(loading), .rom_do(loader_do), .rom_do_valid(loader_do_valid),
@@ -798,7 +908,9 @@ iosys_bl616 #(.CORE_ID(2), .FREQ(21_484_000)) iosys (
     .lcd_overlay(lcd_overlay),
     .lcd_overlay_x(lcd_overlay_x),
     .lcd_overlay_y(lcd_overlay_y),
-    .lcd_overlay_color(lcd_overlay_color)    
+    .lcd_overlay_color(lcd_overlay_color),
+    .lcd_toast(lcd_toast),
+    .lcd_toast_bg(lcd_toast_bg)
 `endif
 
 `ifdef BSRAM_SAVE
@@ -843,7 +955,9 @@ snes2lcd lcd(
     .OVERLAY(lcd_overlay),
     .OVERLAY_X(lcd_overlay_x),
     .OVERLAY_Y(lcd_overlay_y),
-    .OVERLAY_COLOR(lcd_overlay_color)
+    .OVERLAY_COLOR(lcd_overlay_color),
+    .TOAST(lcd_toast),
+    .TOAST_BG(lcd_toast_bg)
 );
     
 `endif

@@ -24,12 +24,16 @@ module iosys_bl616 #(
     input [7:0] overlay_x,          // 0-255
     input [7:0] overlay_y,          // 0-223
     output [14:0] overlay_color,    // BGR5
+    output toast,                   // hclk: current line (overlay_y) is in the toast band
+    output [1:0] toast_bg,          // hclk: toast background mode (see command 0x24)
     // OSD clone for LCD output
     input lcd_clk,
     output lcd_overlay,
     input [7:0] lcd_overlay_x,          // 0-255
     input [7:0] lcd_overlay_y,          // 0-223
     output [14:0] lcd_overlay_color,    // BGR5
+    output lcd_toast,                   // lcd_clk: current line (lcd_overlay_y) is in the toast band
+    output [1:0] lcd_toast_bg,          // lcd_clk: toast background mode
     input [11:0] joy1,              // DS2/SNES joystick 1: (R L X A RT LT DN UP START SELECT Y B)
     input [11:0] joy2,              // DS2/SNES joystick 2
     output reg [15:0] hid1,         // USB HID joystick 1
@@ -39,8 +43,8 @@ module iosys_bl616 #(
     output [7:0] rom_loading,   // 0-to-1 loading starts, 1-to-0 loading is finished
     output reg [7:0] rom_do,        // first 64 bytes are snes header + 32 bytes after snes header 
     output reg rom_do_valid,        // strobe for rom_do
-    output reg rom_rewind = 0,      // 1-clk pulse: move the ROM load address back by rom_rewind_len bytes
-    output reg [15:0] rom_rewind_len = 0,
+    output reg rom_rewind,          // 1-clk pulse: move the ROM load address back by rom_rewind_len bytes
+    output reg [15:0] rom_rewind_len,
 
     // PCXT management interface
     output reg [15:0] mgmt_address,
@@ -73,7 +77,7 @@ module iosys_bl616 #(
     input             bsram_mon_wr, // true when cpu writes to bsram
 `endif
     // Keyboard interface
-    input reg  [7:0] kbd_data,
+    output reg [7:0] kbd_data,
     output reg       kbd_data_valid,
     
     output reg [31:0] core_config,
@@ -107,6 +111,58 @@ reg overlay_reg = 1;
 assign overlay = overlay_reg;
 
 assign lcd_overlay = overlay_reg;
+
+// Toast: a band of text rows shown over the running game for a limited time, without
+// taking the joypads like the full overlay does (see command 0x24).
+// toast_cfg_* (mclk) are only read by the toast_xd_* registers in the video clock domains,
+// and the SDC declares those paths false. toast_cfg_on goes through a 2-FF synchronizer; the
+// row and background registers are written before toast_cfg_on rises and then stay stable.
+localparam [20:0] TOAST_TICK = FREQ / 16;           // duration unit: 1/16 s
+reg  [4:0] toast_cfg_first = 0, toast_cfg_last = 0; // text rows 0-27
+reg  [1:0] toast_cfg_bg = 0;
+reg        toast_cfg_on = 0;
+reg  [7:0] toast_dur;                               // from the command
+reg        toast_start, toast_cancel;               // pulses from the command parser
+reg  [7:0] toast_left;
+reg [20:0] toast_prescale;
+
+always @(posedge clk) begin
+    if (!resetn || toast_cancel) begin
+        toast_cfg_on <= 0;
+        toast_left <= 0;
+    end else if (toast_start) begin
+        toast_cfg_on <= toast_dur != 0;
+        toast_left <= toast_dur;
+        toast_prescale <= 0;
+    end else if (toast_cfg_on) begin
+        toast_prescale <= toast_prescale + 1'd1;
+        if (toast_prescale == TOAST_TICK - 1) begin
+            toast_prescale <= 0;
+            toast_left <= toast_left - 1'd1;
+            if (toast_left == 8'd1) toast_cfg_on <= 0;
+        end
+    end
+end
+
+// Per-line band in each video domain. y only changes between lines, so one register stage
+// (one pixel of delay) is harmless.
+reg [1:0] toast_xd_h_on = 0, toast_xd_l_on = 0;      // synchronizers
+reg       toast_xd_h = 0, toast_xd_l = 0;
+reg [1:0] toast_xd_h_bg = 0, toast_xd_l_bg = 0;
+always @(posedge hclk) begin
+    toast_xd_h_on <= {toast_xd_h_on[0], toast_cfg_on};
+    toast_xd_h <= toast_xd_h_on[1] && overlay_y[7:3] >= toast_cfg_first && overlay_y[7:3] <= toast_cfg_last;
+    toast_xd_h_bg <= toast_cfg_bg;
+end
+always @(posedge lcd_clk) begin
+    toast_xd_l_on <= {toast_xd_l_on[0], toast_cfg_on};
+    toast_xd_l <= toast_xd_l_on[1] && lcd_overlay_y[7:3] >= toast_cfg_first && lcd_overlay_y[7:3] <= toast_cfg_last;
+    toast_xd_l_bg <= toast_cfg_bg;
+end
+assign toast = toast_xd_h;
+assign toast_bg = toast_xd_h_bg;
+assign lcd_toast = toast_xd_l;
+assign lcd_toast_bg = toast_xd_l_bg;
 
 reg [7:0] rom_loading_reg = LOADING_STATE;
 assign rom_loading = rom_loading_reg;
@@ -271,6 +327,12 @@ assign     bsram_block_num = bsram_is_read ? bsram_block_num_read : bsram_block_
 // 0x23 n[15:0]               rewind the ROM load address by n bytes (n even), so a fast ROM
 //                            packet that failed verification can be sent again
 // 0x22                       request fast ROM debug counters (response type 0x22, see "Fast ROM debug")
+// 0x24 first[7:0] last[7:0] duration[7:0] (bg[7:0])
+//                            toast: show text rows first..last (0-27) over the running game for
+//                            duration/16 s (0 hides the current toast). The joypads stay with the
+//                            game. Write the text first with 0x04/0x05. Optional bg (default 0):
+//                            0 black, 1 none (font pixels only), 2 game dimmed 1/2, 3 dimmed 1/4.
+//                            0x08 with x[0]=1 (overlay on) also hides any toast.
 //
 // Response payloads from FPGA to BL616:
 // 0x01 core_id[7:0]          core ID
@@ -307,9 +369,14 @@ always @(posedge clk) begin
         fastrom_reset <= 0;
         fastrom_len <= 0;
         fastrom_rx_bytes <= 0;
+        rom_rewind <= 0;
+        toast_start <= 0;
+        toast_cancel <= 0;
     end else begin
         rom_do_valid <= 0;
         rom_rewind <= 0;
+        toast_start <= 0;
+        toast_cancel <= 0;
         we <= 0;
         mgmt_write <= 0;
         fdd_read_finish <= 0;
@@ -395,6 +462,8 @@ always @(posedge clk) begin
                     end
                     8: begin
                         overlay_reg <= rx_data[0];
+                        toast_cancel <= rx_data[0]; // opening the menu replaces any toast
+                                                    // (the firmware re-sends "off" every 5 s)
                     end
                     9: begin
                         case (data_cnt)
@@ -442,6 +511,20 @@ always @(posedge clk) begin
                                 bsram_write_data <= rx_data;
                             end
                         endcase
+                    end
+                    'h24: begin                     // toast
+                        case (data_cnt)
+                            0: begin
+                                toast_cfg_first <= rx_data[4:0];
+                                toast_cfg_bg <= 2'd0;      // default when bg is left out
+                            end
+                            1: toast_cfg_last <= rx_data[4:0];
+                            2: toast_dur <= rx_data;
+                            3: toast_cfg_bg <= rx_data[1:0];
+                            default: ;
+                        endcase
+                        if (data_cnt + 2 == len_reg && data_cnt >= 2)
+                            toast_start <= 1;       // last byte: show it (toast_dur is written by now)
                     end
                     'h23: begin                     // rewind ROM load address
                         if (data_cnt == 0) rom_rewind_len[15:8] <= rx_data;

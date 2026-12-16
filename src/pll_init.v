@@ -1,6 +1,6 @@
 `timescale 1ns/1ns
 
-module PLL_INIT /*synthesis syn_romstyle="distributed_rom"*/
+module PLL_INIT
 #(
 parameter CLK_PERIOD = 50,
 parameter MULTI_FAC  = 30

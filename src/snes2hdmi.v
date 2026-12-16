@@ -19,6 +19,8 @@ module snes2hdmi (
     output [7:0] overlay_x,
     output [7:0] overlay_y,
     input [14:0] overlay_color,
+    input toast,                // per-line: this line is in the toast band
+    input [1:0] toast_bg,       // toast background mode (quasi-static)
 
     input [15:0] audio_l,
     input [15:0] audio_r,
@@ -278,13 +280,30 @@ module snes2hdmi (
     end
 
     // calc rgb value to hdmi
+    // Toast background modes (toast_bg), see iosys_bl616.v command 0x24
+    //   0: black   1: none (font pixels only)   2: game dimmed to 1/2   3: game dimmed to 1/4
+    // Overlay background pixels are color 0 (textdisp COLOR_BACK), anything else is text/logo.
+    reg [14:0] px;
+    always @* begin
+        px = mem_portB_rdata;
+        if (overlay)
+            px = overlay_color;
+        else if (toast) begin
+            if (overlay_color != 15'd0)
+                px = overlay_color;
+            else case (toast_bg)
+                2'd0: px = 15'd0;
+                2'd1: px = mem_portB_rdata;
+                2'd2: px = (mem_portB_rdata >> 1) & 15'b01111_01111_01111;
+                2'd3: px = (mem_portB_rdata >> 2) & 15'b00111_00111_00111;
+            endcase
+        end
+    end
+
     always @(posedge clk_pixel) begin
-        if (active) begin
-            if (overlay)
-                rgb <= {overlay_color[4:0],3'b0,overlay_color[9:5],3'b0,overlay_color[14:10],3'b0};       // BGR5 to RGB8
-            else
-                rgb <= {mem_portB_rdata[4:0], 3'b0, mem_portB_rdata[9:5], 3'b0, mem_portB_rdata[14:10], 3'b0};                
-        end else
+        if (active)
+            rgb <= {px[4:0], 3'b0, px[9:5], 3'b0, px[14:10], 3'b0};     // BGR5 to RGB8
+        else
             rgb <= 24'h303030;
     end
 
