@@ -131,12 +131,15 @@ endfunction
 //         return 4'b0;
 // endfunction
 
-// Saturated add or sub
+// Saturated add or sub.
+// With half (color math /2) an add is (a+b)>>1, which always fits in 5 bits:
+// do not saturate before halving, or sums >= 32 come out as 31 instead of
+// sum/2 (seen as over-bright channels, e.g. lime-green rocks in Zelda's rain).
 function logic [4:0] AddSub(logic [4:0] a, logic [4:0] b, logic add, logic half);
     logic [5:0] temp;
     if (add) begin
         temp = {1'b0, a} + {1'b0, b};
-        if (temp[5])
+        if (temp[5] && ~half)
             temp = 6'b111111;
     end else begin
         temp = {1'b0, a} - {1'b0, b};

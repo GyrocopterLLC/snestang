@@ -7,8 +7,10 @@ SRCS=$D/verilator/config.v $D/verilator/test_loader.v $D/verilator/sdram_sim.v $
 	 $D/65C816/common.sv $D/65C816/ALU.v $D/65C816/AddSubBCD.v $D/65C816/AddrGen.v $D/65C816/BCDAdder.v \
 	 $D/65C816/adder4.v $D/65C816/bit_adder.v $D/65C816/mcode.sv $D/65C816/P65C816.v \
 	 $D/chip/DSP/DSP_LHRomMap.v $D/chip/DSP/OBC1.v $D/chip/DSP/SRTC.v $D/chip/DSP/DSPn.v \
-	 $D/smc_parser.v $D/SNES.v $D/vram.v $D/swram.v $D/snes2lcd.v
+	 $D/smc_parser.v $D/SNES.v $D/vram.v $D/swram.v $D/snes2lcd.v $D/controller_adapter.sv
 #	 $D/chip/GSU/GSU_PKG.v $D/chip/GSU/GSUMap.v $D/chip/GSU/GSU.v 
+
+VERILATOR ?= verilator
 
 DEPS=$D/ppu_defines.vh
 INCLUDES=-I$D -I$D/spc700 -I$D/65C816 -I$D/
@@ -27,7 +29,7 @@ verilate: ./obj_dir/V$N.cpp
 	@echo "### VERILATE ####"
 	mkdir -p obj_dir
 	#verilator --top-module $N --trace -cc -O3 --exe -CFLAGS "$(CFLAGS_SDL)" -LDFLAGS "$(LIBS_SDL)" $(INCLUDES) $(SRCS) sim_main.cpp
-	verilator --top-module $N --trace-fst -cc -O3 --exe -CFLAGS "$(CFLAGS_SDL)" -LDFLAGS "$(LIBS_SDL)" $(INCLUDES) $(SRCS) sim_main.cpp
+	$(VERILATOR) --top-module $N --trace-fst -cc -O3 --exe -CFLAGS "$(CFLAGS_SDL)" -LDFLAGS "$(LIBS_SDL)" $(INCLUDES) $(SRCS) sim_main.cpp
 
 ./obj_dir/V$N: verilate
 	@echo

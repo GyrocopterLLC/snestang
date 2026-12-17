@@ -569,12 +569,15 @@ sdram_snes sdram(
 
 `ifndef SDRAM_3CH
 // FPGA block RAM for SNES VRAM 
+// Address goes straight to the RAM (no vram*_addr_sd stage) so a read takes
+// one mclk, which Mode 7's two dependent reads per dot need. See vram.v.
+// Writes are strobed on the falling edge of WE_N, as for the SDRAM path.
 vram vram(
     .clk(mclk), 
-    .vram1_addr(vram1_addr_sd), .vram1_req(vram1_req), .vram1_ack(), 
-    .vram1_we(~vram1_we_n_old), .vram1_din(vram1_din), .vram1_dout(VRAM1_Q), 
-    .vram2_addr(vram2_addr_sd), .vram2_req(vram2_req), .vram2_ack(),
-    .vram2_we(~vram2_we_n_old),  .vram2_din(vram2_din), .vram2_dout(VRAM2_Q)
+    .vram1_addr(VRAM1_ADDR[14:0]), .vram1_we(~VRAM1_WE_N & vram1_we_n_old),
+    .vram1_din(VRAM1_D), .vram1_dout(VRAM1_Q), 
+    .vram2_addr(VRAM2_ADDR[14:0]), .vram2_we(~VRAM2_WE_N & vram2_we_n_old),
+    .vram2_din(VRAM2_D), .vram2_dout(VRAM2_Q)
 );
 `endif
 
@@ -987,6 +990,17 @@ bsram_interface u_bsram(
 
 `else       // VERILATOR
 
+// Joypad 1 driven from sim_main.cpp (R L X A RT LT DN UP START SELECT Y B).
+// The real controller adapters are in the `ifndef VERILATOR part above.
+reg [11:0] sim_joy1 /*verilator public_flat_rw*/ = 12'h0;   // written from C++
+controller_adapter joy1_adapter (
+    .clk(mclk), .snes_joy_strb(snes_joy_strb), 
+    .snes_buttons({4'b0, sim_joy1}), .snes_joy_clk(snes_joy1_clk), .snes_joy_di(snes_joy1_di[0])
+);
+assign snes_joy1_di[1] = 0;
+assign snes_joy2_di = 2'b11;    // no controller 2
+assign overlay = 1'b0;          // no OSD in the sim (iosys drives it on hardware)
+
 assign loader_rewind = 1'b0;
 assign loader_rewind_len = 16'd0;
 
@@ -1038,6 +1052,9 @@ always @(posedge mclk) begin    // halt SNES during snes dram refresh on line 2
     end
 end
 
+// The LCD model is out of date with snes2lcd.v (no LCD_X_OUT/LCD_Y_OUT any
+// more), so it is only built when LCD_DISPLAY is defined for the sim.
+`ifdef LCD_DISPLAY
 snes2lcd lcd(
     .CLK(mclk), // snes clock, ~21.5 MHz
     .RESETN(resetn),
@@ -1058,6 +1075,7 @@ snes2lcd lcd(
 
 assign lcd_de = lcd_de_int;
 assign lcd_data = lcd_data_int;
+`endif  // LCD_DISPLAY
 
 `endif
 

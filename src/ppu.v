@@ -1747,18 +1747,21 @@ cycle 1
 
 COLOR_OUT is available 2 H_CNT later.
 */
-always @* begin : pixel_render_addr_gen
-    reg [7:0] PAL1, PAL2, PAL3, PAL4, OBJ_PAL;
-    reg PRIO1, PRIO2, PRIO3, PRIO4;
-    reg [3:0] BGPR0EN, BGPR1EN;
-    reg OBJPR0EN, OBJPR1EN, OBJPR2EN, OBJPR3EN;
-    reg [1:0] OBJ_PRIO;
-    reg [5:0] win1, win2, win1en, win2en, bglog0, bglog1, winres;
-    reg [4:0] main_dis, sub_dis;
-    // reg [4:0] MATH_R, MATH_G, MATH_B;
-    // reg half; 
+// Locals of pixel_render_addr_gen, declared at module scope because Verilator 5.04x
+// fails on them inside the named block ("Internal Error: procedure in procedure").
+reg [7:0] PAL1, PAL2, PAL3, PAL4, OBJ_PAL;
+reg PRIO1, PRIO2, PRIO3, PRIO4;
+reg [3:0] BGPR0EN, BGPR1EN;
+reg OBJPR0EN, OBJPR1EN, OBJPR2EN, OBJPR3EN;
+reg [1:0] OBJ_PRIO;
+reg [5:0] win1, win2, win1en, win2en, bglog0, bglog1, winres;
+reg [4:0] main_dis, sub_dis;
+// reg [4:0] MATH_R, MATH_G, MATH_B;
+// reg half; 
 
-    integer i;
+integer i;
+
+always @* begin : pixel_render_addr_gen
 
     if (WINDOW_X >= WH0 && WINDOW_X <= WH1) 
         win1 =  ~({WOBJSEL[4],WOBJSEL[0],W34SEL[4],W34SEL[0],W12SEL[4],W12SEL[0]});   
@@ -2332,5 +2335,16 @@ assign V224 =  ~OVERSCAN;
 
 assign FIELD_OUT = FIELD;
 assign INTERLACE = BGINTERLACE;
+
+`ifdef VERILATOR
+// Debug: +cgramlog prints every CGRAM write. "addr" is the RAM address actually
+// written; it differs from cgadd when a write lands during rendering.
+reg cgram_log;
+initial cgram_log = $test$plusargs("cgramlog");
+always @(posedge CLK)
+    if (cgram_log && CGRAM_WE)
+        $display("CGW addr=%02x cgadd=%02x d=%04x math=%0d fblank=%0d v=%0d h=%0d",
+                 CGRAM_ADDR, CGADD[8:1], CGRAM_D, BG_MATH, FORCE_BLANK, V_CNT, H_CNT);
+`endif
 
 endmodule

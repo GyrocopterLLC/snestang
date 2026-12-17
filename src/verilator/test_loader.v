@@ -83,14 +83,30 @@ module test_loader (
 // localparam string FILE = "roms/super_metroid.hex";
 
 
-reg [7:0] rom [0:SIZE-1];
+// The ROM can be chosen at run time instead of editing this file:
+//   ./Vsnestang_top +rom=path/to/game.hex +romsize=<bytes in the hex file>
+// (verilator/sfc2hex.py makes the hex file and prints the size.)
+// Without +rom, FILE/SIZE above are used.
+localparam MAXSIZE = 8*1024*1024 + 512;
+reg [7:0] rom [0:MAXSIZE-1];
+string rom_file;
+integer rom_size;
 initial begin
-   $readmemh(FILE, rom);
+   rom_file = FILE;
+   rom_size = SIZE;
+   if ($value$plusargs("rom=%s", rom_file)) begin
+      if (!$value$plusargs("romsize=%d", rom_size)) begin
+         $display("test_loader: +rom given without +romsize");
+         $finish;
+      end
+   end
+   $display("test_loader: loading %s (%0d bytes)", rom_file, rom_size);
+   $readmemh(rom_file, rom);
 end
 
-reg [$clog2(SIZE)-1:0] addr = 0;
+reg [23:0] addr = 0;
 assign fail = 1'b0;
-assign loading = addr != SIZE;
+assign loading = addr != rom_size[23:0];
 reg [1:0] cnt;
 
 always @(posedge clk) begin
@@ -111,7 +127,7 @@ always @(posedge clk) begin
         end
         2'd2: ;
         2'd3: 
-            if (addr == SIZE)
+            if (addr == rom_size[23:0])
                 cnt <= 3;       // done
         endcase
     end

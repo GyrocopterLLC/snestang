@@ -86,6 +86,16 @@ reg [7:0] mem_vram2 [0:32*1024-1];
 
 initial $readmemh("random_4m_words.hex", mem_cpu);
 
+// Optional battery save preload: +sram=path/to/save.hex (16-bit little-endian
+// words, one per line, as written by verilator/sfc2hex.py --srm)
+string sram_file;
+initial begin
+    if ($value$plusargs("sram=%s", sram_file)) begin
+        $display("sdram_sim: preloading BSRAM from %s", sram_file);
+        $readmemh(sram_file, mem_bsram);
+    end
+end
+
 reg cycle;          // cycle=1 at clkref posedge
 reg clkref_r;
 
@@ -110,15 +120,18 @@ reg [15:0] cpu_dout_pre, aram_dout_pre;
 reg cpu_req_new, bsram_req_new, aram_req_new;
 
 always @(posedge mclk) begin
-    reg cpu_req_new_t = cpu_req ^ cpu_req_r;
-    reg bsram_req_new_t = bsram_req ^ bsram_req_r;
-    reg aram_req_new_t = aram_req ^ aram_req_r;
+    reg cpu_req_new_t, bsram_req_new_t, aram_req_new_t;
+    cpu_req_new_t = cpu_req ^ cpu_req_r;
+    bsram_req_new_t = bsram_req ^ bsram_req_r;
+    aram_req_new_t = aram_req ^ aram_req_r;
     cpu_req_r <= cpu_req;
     bsram_req_r <= bsram_req;
     aram_req_r <= aram_req;
-    cpu_req_new <= cpu_req_new_t;
-    bsram_req_new <= bsram_req_new_t;
-    aram_req_new <= aram_req_new_t;
+    // keep a request pending until it is served (cleared below), so one that
+    // loses arbitration to the CPU port is not dropped
+    cpu_req_new <= cpu_req_new | cpu_req_new_t;
+    bsram_req_new <= bsram_req_new | bsram_req_new_t;
+    aram_req_new <= aram_req_new | aram_req_new_t;
 
     if (~resetn) begin
         port[0] <= 0;
