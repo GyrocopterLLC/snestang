@@ -780,7 +780,7 @@ always @(posedge CLK) begin : main_process
                     if (BRR_OFFS[VS.V] == 6) begin
                         if (TBRRHDR[0]) begin      // end bit ON
                             BRR_ADDR[VS.V] <= BRR_NEXT_ADDR;
-                            ENDX_BUF[VS.V] <= 1'b1;
+                            BRR_END[VS.V] <= 1'b1;  // merged into ENDX_BUF at VS_VOLR
                         end else 
                             BRR_ADDR[VS.V] <= BRR_ADDR[VS.V] + 9;
                     end

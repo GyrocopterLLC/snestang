@@ -195,7 +195,8 @@ assign SB = MC.BUS_CTRL[4:2] == 3'b000 ? A :
             MC.BUS_CTRL[4:2] == 3'b100 ? D_IN : 
             MC.BUS_CTRL[4:2] == 3'b101 ? {7'b0000000,PSW[0]} :    // C
             MC.BUS_CTRL[4:2] == 3'b110 ? MulDivR[7:0] : 
-            MC.BUS_CTRL[4:2] == 3'b111 ? SP : 
+            MC.BUS_CTRL == 5'b11111 ? T :                   // MOV1 m.b,C: T | (C << bit)
+            MC.BUS_CTRL[4:2] == 3'b111 ? SP :
             8'h00;
 assign DB = MC.BUS_CTRL[1:0] == 2'b00 && MC.BUS_CTRL[4] == 1'b0 ? D_IN : 
             MC.BUS_CTRL[1:0] == 2'b00 && MC.BUS_CTRL[4] == 1'b1 ? T : 
@@ -204,7 +205,7 @@ assign DB = MC.BUS_CTRL[1:0] == 2'b00 && MC.BUS_CTRL[4] == 1'b0 ? D_IN :
             MC.BUS_CTRL[1:0] == 2'b11 && MC.BUS_CTRL[4:2] != 3'b111 ? BitToC : 
             MC.BUS_CTRL[1:0] == 2'b11 && MC.BUS_CTRL[4:2] == 3'b111 ? CToBit : 
             8'h00;
-assign w16 = (IR == 8'hBA && STATE == 4'b0100) || (IR == 8'h3A && STATE == 4'b0100) || (IR == 8'h1A && STATE == 4'b0100) || (IR == 8'h7A && STATE == 4'b0100) || (IR == 8'h5A && STATE == 4'b0100) || (IR == 8'hDA && STATE == 4'b0100) || (IR == 8'h9A && STATE == 4'b0100) ? 1'b1 : 1'b0;
+assign w16 = (IR == 8'hBA && STATE == 4'b0100) || (IR == 8'h3A && STATE == 4'b0100) || (IR == 8'h1A && STATE == 4'b0100) || (IR == 8'h7A && STATE == 4'b0100) || (IR == 8'h5A && STATE == 4'b0011) || (IR == 8'hDA && STATE == 4'b0100) || (IR == 8'h9A && STATE == 4'b0100) ? 1'b1 : 1'b0;
 SPC700_ALU ALU(
     .CLK(CLK), .RST_N(RST_N), .EN(EN),
     
