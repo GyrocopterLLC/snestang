@@ -75,6 +75,7 @@ module iosys_bl616 #(
     output reg        bsram_read_data_ack,
     // BSRAM monitor
     input             bsram_mon_wr, // true when cpu writes to bsram
+    input      [19:0] bsram_mon_addr, // byte address of that write
 `endif
     // Keyboard interface
     output reg [7:0] kbd_data,
@@ -260,7 +261,7 @@ reg [7:0] cursor_y;
 
 reg [7:0] response_type;
 reg response_req;
-reg response_ack;
+reg response_ack;               // only set when a reply was sent, so that other traffic can't drop one
 
 // mgmt_* multiplex
 reg mgmt_rx;
@@ -276,11 +277,10 @@ reg [1:0] fdd_state;
 reg fdd_read_start, fdd_read_finish, fdd_write_finish;
 
 `ifdef BSRAM_SAVE
-reg [15:0] bsram_timer_psc; // 21.5 MHz / 2^16 = 328 Hz
-reg [15:0] bsram_timer; // counts to 1640 = 5 sec
-reg [11:0]  bsram_delay_counter; // uses only 8 bits of prescaler to make a /256 (84kHz) timer
+reg [15:0] bsram_timer_psc;       // 21.5 MHz / 2^16 = 328 Hz
+reg [11:0] bsram_delay_counter;   // uses only 8 bits of prescaler to make a /256 (84kHz) timer
 localparam BSRAM_IDLE =         3'b000;
-localparam BSRAM_COUNTDOWN =    3'b001;
+localparam BSRAM_FIND =         3'b001;     // look for the next block to save
 localparam BSRAM_OPEN_FILE =    3'b010;
 localparam BSRAM_WRITE =        3'b011;
 localparam BSRAM_CLOSE_FILE =   3'b100;
@@ -288,13 +288,12 @@ localparam BSRAM_AFTER_OPEN_DELAY = 3'b101;
 localparam BSRAM_AFTER_WRITE_DELAY = 3'b110;
 
 reg [2:0]  bsram_state;
-wire [15:0] bsram_max_block_num = ram_size == 0 ? 16'b0 : (2 << ram_size) - 1;
-reg bsram_cmd_finished;
+reg        bsram_cmd_finished;
+reg        bsram_mark_all;        // pulse: save every block again (command 0x25)
 
-reg [15:0] bsram_block_num_read;
-reg [15:0] bsram_block_num_write;
-reg        bsram_is_read;
-assign     bsram_block_num = bsram_is_read ? bsram_block_num_read : bsram_block_num_write;
+reg  [7:0] bsram_find_idx;        // block being looked at or saved
+reg [15:0] bsram_block_num_write; // block being restored (command 0x0e)
+assign     bsram_block_num = bsram_state == BSRAM_WRITE ? {8'd0, bsram_find_idx} : bsram_block_num_write;
 `endif
 // The TangCore bl616-fpga UART protocol
 //
@@ -333,6 +332,8 @@ assign     bsram_block_num = bsram_is_read ? bsram_block_num_read : bsram_block_
 //                            game. Write the text first with 0x04/0x05. Optional bg (default 0):
 //                            0 black, 1 none (font pixels only), 2 game dimmed 1/2, 3 dimmed 1/4.
 //                            0x08 with x[0]=1 (overlay on) also hides any toast.
+// 0x25 x[7:0]                save the whole BSRAM again (x is ignored). For when blocks of a save
+//                            were lost on the UART or could not be written to the card.
 //
 // Response payloads from FPGA to BL616:
 // 0x01 core_id[7:0]          core ID
@@ -389,6 +390,9 @@ always @(posedge clk) begin
 
         bsram_start_write <= 0;
         bsram_write_data_valid <= 0;
+`ifdef BSRAM_SAVE
+        bsram_mark_all <= 0;
+`endif
 
         case (recv_state)
 
@@ -512,6 +516,9 @@ always @(posedge clk) begin
                             end
                         endcase
                     end
+`ifdef BSRAM_SAVE
+                    'h25: bsram_mark_all <= 1;      // save everything again
+`endif
                     'h24: begin                     // toast
                         case (data_cnt)
                             0: begin
@@ -790,7 +797,6 @@ always @(posedge clk) begin
                     send_idx <= send_idx + 1;
                     if (send_idx == 3) begin
                         send_state <= SEND_IDLE;
-                        response_ack <= response_req;
                     end
                 end
             end
@@ -848,7 +854,6 @@ always @(posedge clk) begin
                         tx_data <= 8'h00;
                     tx_valid <= 1;
                     send_state <= SEND_DONE;
-                    response_ack <= response_req;
                     bsram_cmd_finished <= 1;
                 end
             end
@@ -870,7 +875,6 @@ always @(posedge clk) begin
                             send_idx <= send_idx + 1;
                             if(send_idx == 511+2) begin
                                 send_state <= SEND_DONE;
-                                response_ack <= response_req;
                                 bsram_cmd_finished <= 1;
                             end
                         end
@@ -914,48 +918,211 @@ always @(posedge clk) begin
     endcase
 end
 
-// BSRAM state machine
-// every BSRAM write request (bsram_we_n low) starts the 5 second timer
-// when timer expires, bsram is written out to bl616
+// BSRAM state machine: saves BSRAM to bl616, only the 512-byte blocks that changed
+//
+// Coprocessors use part of the BSRAM as work RAM and never stop writing to it, so every block has
+// its own timer. A save (open, changed blocks, close) starts when
+// - a block was written and then left alone for 5-6 seconds. Blocks that were left alone for at
+//   least 4-5 seconds go along, the others stay for later.
+// - the menu opens, or something has been waiting for 60 seconds. This takes all changed blocks,
+//   also those that are still being written.
+// Starting to load a ROM drops what has not been saved: from then on the BSRAM belongs to the new game.
+// bl616 relies on the 10 ms pause after "open" and after every block.
 
 `ifdef BSRAM_SAVE
 
+// Age of each block: 0: unchanged since it was saved, 1: written in this second,
+// 2-7: written, and then left alone for (age-2) to (age-1) seconds or more
+localparam [2:0] AGE_START = 3'd7;          // starts a save
+localparam [2:0] AGE_JOIN  = 3'd6;          // is included in a save
+localparam [5:0] BSRAM_MAX_WAIT = 6'd60;    // seconds
+localparam [8:0] BSRAM_SEC = 9'd328;        // one second of bsram_timer_psc wraps
+
+reg  [2:0] bsram_age [0:255] /* synthesis syn_ramstyle="distributed_ram" */;
+
+wire       bsram_loading = rom_loading_reg != 0;
+wire [3:0] bsram_size = ram_size > 4'd7 ? 4'd7 : ram_size;          // 128 KB at most
+reg  [7:0] bsram_last_blk;                  // kept during a save: ram_size changes when a ROM loads
+reg        bsram_has_ram;
+
+reg        bsram_mon_wr_r;                  // CPU write
+reg  [7:0] bsram_mon_blk;
+
+reg        bsram_fill;                      // set all ages to bsram_fill_age
+reg  [2:0] bsram_fill_age;
+reg  [7:0] bsram_fill_idx;
+reg        bsram_drop;                      // a ROM load started: clear all ages once no save is running
+reg        bsram_loading_r;
+
+reg  [8:0] bsram_sec_cnt;
+reg        bsram_aging;                     // going through the blocks, once per second
+reg  [7:0] bsram_aging_idx;
+reg        bsram_aging_start;               // found a block that starts a save
+reg        bsram_aging_any;                 // found a changed block
+reg  [5:0] bsram_wait_secs;
+
+reg        bsram_start_req;                 // a block is due
+reg        bsram_flush_req;                 // save all changed blocks
+reg        bsram_flush;                     // ... in this save
+reg        bsram_opened;                    // "open" was sent
+reg        bsram_force;                     // "open" was sent for the block at bsram_find_idx: save it
+reg        bsram_overlay_r = 1;
+
+// One read and one write port. All updates are read and written in the same cycle, so none is lost.
+wire [2:0] bsram_age_q = bsram_age[bsram_state == BSRAM_FIND ? bsram_find_idx : bsram_aging_idx];
+wire       bsram_find_go = bsram_state == BSRAM_FIND && !bsram_mon_wr_r && !bsram_fill && !bsram_flush_req;
+wire       bsram_find_hit = bsram_age_q != 0 && (bsram_flush || bsram_force || bsram_age_q >= AGE_JOIN);
+wire       bsram_take = bsram_find_go && bsram_find_hit && bsram_opened;
+wire       bsram_aging_go = bsram_aging && bsram_state != BSRAM_FIND && !bsram_mon_wr_r && !bsram_fill
+                         && bsram_timer_psc != 0;   // a new second may start in that cycle
+wire [2:0] bsram_age_next = (bsram_age_q == 0 || bsram_age_q == 3'd7) ? bsram_age_q : bsram_age_q + 3'd1;
+
+wire       bsram_age_we = bsram_mon_wr_r | bsram_fill | bsram_take | bsram_aging_go;
+wire [7:0] bsram_age_wa = bsram_mon_wr_r ? bsram_mon_blk :
+                          bsram_fill     ? bsram_fill_idx :
+                          bsram_take     ? bsram_find_idx : bsram_aging_idx;
+wire [2:0] bsram_age_d  = bsram_mon_wr_r ? 3'd1 :
+                          bsram_fill     ? bsram_fill_age :
+                          bsram_take     ? 3'd0 : bsram_age_next;
+always @(posedge clk)
+    if (bsram_age_we) bsram_age[bsram_age_wa] <= bsram_age_d;
+
 always @(posedge clk) begin
     if(!resetn) begin
-        bsram_timer <= 16'd0;
         bsram_state <= BSRAM_IDLE;
-        bsram_is_read <= 0;
+        bsram_timer_psc <= 0;
         bsram_delay_counter <= 0;
+        bsram_start_read <= 0;
+        bsram_has_ram <= 0;
+        bsram_last_blk <= 0;
+        bsram_mon_wr_r <= 0;
+        bsram_fill <= 1;
+        bsram_fill_age <= 0;
+        bsram_fill_idx <= 0;
+        bsram_drop <= 0;
+        bsram_loading_r <= 0;
+        bsram_sec_cnt <= 0;
+        bsram_aging <= 0;
+        bsram_wait_secs <= 0;
+        bsram_start_req <= 0;
+        bsram_flush_req <= 0;
+        bsram_flush <= 0;
+        bsram_opened <= 0;
+        bsram_force <= 0;
+        bsram_find_idx <= 0;
     end
     else begin
         bsram_start_read <= 0;
 
         bsram_timer_psc <= bsram_timer_psc + 16'd1; // continuously running prescaler
 
-        case(bsram_state)
-        BSRAM_IDLE: begin
-            if(bsram_mon_wr) begin
-                bsram_timer <= 16'd0;
-                bsram_state <= BSRAM_COUNTDOWN;
+        bsram_mon_wr_r <= bsram_mon_wr && !bsram_loading;
+        bsram_mon_blk <= bsram_mon_addr[16:9];
+
+        // age the blocks once per second
+        if(bsram_timer_psc == 16'd0) begin
+            if(bsram_sec_cnt == BSRAM_SEC - 1) begin
+                bsram_sec_cnt <= 0;
+                if(bsram_has_ram) begin
+                    bsram_aging <= 1;
+                    bsram_aging_idx <= 0;
+                    bsram_aging_start <= 0;
+                    bsram_aging_any <= 0;
+                end
+            end else
+                bsram_sec_cnt <= bsram_sec_cnt + 1'd1;
+        end else if(bsram_aging_go) begin
+            bsram_aging_idx <= bsram_aging_idx + 1'd1;
+            bsram_aging_start <= bsram_aging_start || bsram_age_next >= AGE_START;
+            bsram_aging_any <= bsram_aging_any || bsram_age_q != 0;
+            if(bsram_aging_idx == bsram_last_blk) begin
+                bsram_aging <= 0;
+                if(bsram_aging_start || bsram_age_next >= AGE_START)
+                    bsram_start_req <= 1;
+                if(!bsram_aging_any && bsram_age_q == 0)
+                    bsram_wait_secs <= 0;
+                else if(bsram_wait_secs == BSRAM_MAX_WAIT - 1)
+                    bsram_flush_req <= 1;           // bsram_wait_secs starts again in BSRAM_FIND
+                else
+                    bsram_wait_secs <= bsram_wait_secs + 1'd1;
             end
         end
-        BSRAM_COUNTDOWN: begin
-            if(bsram_mon_wr) begin
-                bsram_timer <= 16'd0;
+
+        // menu opens
+        bsram_overlay_r <= overlay_reg;
+        if(overlay_reg && !bsram_overlay_r)
+            bsram_flush_req <= 1;
+
+        if(bsram_fill) begin
+            if(!bsram_mon_wr_r) begin
+                bsram_fill_idx <= bsram_fill_idx + 1'd1;
+                if(bsram_fill_idx == 8'd255)
+                    bsram_fill <= 0;
+            end
+        end else if(bsram_mark_all && !bsram_loading && !bsram_drop) begin
+            bsram_fill <= 1;
+            bsram_fill_age <= 3'd1;
+            bsram_fill_idx <= 0;
+        end
+
+        case(bsram_state)
+        BSRAM_IDLE: begin
+            bsram_opened <= 0;
+            bsram_flush <= 0;
+            bsram_force <= 0;
+            bsram_find_idx <= 0;
+            if(bsram_loading || bsram_drop) begin
+                bsram_start_req <= 0;
+                bsram_flush_req <= 0;
+                bsram_aging <= 0;
+                bsram_wait_secs <= 0;
+                bsram_has_ram <= 0;
+                if(bsram_drop) begin
+                    bsram_drop <= 0;
+                    bsram_fill <= 1;
+                    bsram_fill_age <= 0;
+                    bsram_fill_idx <= 0;
+                end
             end else begin
-                if(bsram_timer_psc == 16'd0) begin
-                    if(bsram_timer < 16'd1640) begin
-                        bsram_timer <= bsram_timer + 16'd1;
+                bsram_has_ram <= ram_size != 0;
+                bsram_last_blk <= (9'd2 << bsram_size) - 9'd1;
+                if(!bsram_has_ram) begin
+                    bsram_start_req <= 0;
+                    bsram_flush_req <= 0;
+                end else if(bsram_start_req || bsram_flush_req) begin
+                    bsram_start_req <= 0;
+                    bsram_state <= BSRAM_FIND;
+                end
+            end
+        end
+        BSRAM_FIND: begin
+            if(bsram_flush_req) begin               // now or while this save was running
+                bsram_flush_req <= 0;
+                bsram_flush <= 1;
+                bsram_force <= 0;
+                bsram_wait_secs <= 0;
+                bsram_find_idx <= 0;
+            end else if(bsram_find_go) begin
+                if(bsram_find_hit) begin
+                    if(!bsram_opened)
+                        bsram_state <= BSRAM_OPEN_FILE;
+                    else begin
+                        // bsram_take marks the block as saved before it is read: the CPU may write
+                        // to it from here on, which makes it a changed block again
+                        bsram_force <= 0;
+                        bsram_start_read <= 1;
+                        bsram_state <= BSRAM_WRITE;
                     end
-                end
-                if(bsram_timer == 16'd1640) begin
-                    bsram_state <= BSRAM_OPEN_FILE;
-                end
+                end else if(bsram_find_idx == bsram_last_blk)
+                    bsram_state <= bsram_opened ? BSRAM_CLOSE_FILE : BSRAM_IDLE;
+                else
+                    bsram_find_idx <= bsram_find_idx + 1'd1;
             end
         end
         BSRAM_OPEN_FILE: begin
-            bsram_is_read <= 1;
             if(bsram_cmd_finished) begin
+                bsram_opened <= 1;
+                bsram_force <= 1;
                 bsram_delay_counter <= 0;
                 bsram_state <= BSRAM_AFTER_OPEN_DELAY;
             end
@@ -963,38 +1130,27 @@ always @(posedge clk) begin
         BSRAM_AFTER_OPEN_DELAY: begin
             // aiming for a 10ms delay
             // which is about 840 cycles at 84kHz
-            if(bsram_delay_counter == 840) begin
-                bsram_state <= BSRAM_WRITE;
-                bsram_block_num_read <= 0;
-                bsram_start_read <= 1;
-            end else begin
-                if(bsram_timer_psc[7:0] == 0)
-                    bsram_delay_counter <= bsram_delay_counter + 1;
-            end
+            if(bsram_delay_counter == 840)
+                bsram_state <= BSRAM_FIND;
+            else if(bsram_timer_psc[7:0] == 0)
+                bsram_delay_counter <= bsram_delay_counter + 1;
         end
         BSRAM_WRITE: begin
-            bsram_is_read <= 1;
             if(bsram_cmd_finished) begin
                 bsram_delay_counter <= 0;
                 bsram_state <= BSRAM_AFTER_WRITE_DELAY;
             end
         end
         BSRAM_AFTER_WRITE_DELAY: begin
-            // aiming for a 10ms delay
-            // which is about 840 cycles at 84kHz
             if(bsram_delay_counter == 840) begin
-                if(bsram_block_num_read == bsram_max_block_num) begin
+                if(bsram_find_idx == bsram_last_blk && !bsram_flush_req)
                     bsram_state <= BSRAM_CLOSE_FILE;
-                    bsram_block_num_read <= 0;
-                end else begin
-                    bsram_state <= BSRAM_WRITE;
-                    bsram_block_num_read <= bsram_block_num_read + 1;
-                    bsram_start_read <= 1;
+                else begin
+                    bsram_find_idx <= bsram_find_idx + 1'd1;
+                    bsram_state <= BSRAM_FIND;
                 end
-            end else begin
-                if(bsram_timer_psc[7:0] == 0)
-                    bsram_delay_counter <= bsram_delay_counter + 1;
-            end
+            end else if(bsram_timer_psc[7:0] == 0)
+                bsram_delay_counter <= bsram_delay_counter + 1;
         end
         BSRAM_CLOSE_FILE: begin
             if(bsram_cmd_finished)
@@ -1002,6 +1158,12 @@ always @(posedge clk) begin
         end
         default: bsram_state <= BSRAM_IDLE;
         endcase
+
+        // A save that is running when a ROM load starts is finished first (the BSRAM still has the
+        // old game's data until bl616 restores the new one, and bl616 waits for the save)
+        bsram_loading_r <= bsram_loading;
+        if(bsram_loading && !bsram_loading_r)
+            bsram_drop <= 1;
     end
 end
 `endif

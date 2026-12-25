@@ -926,7 +926,8 @@ iosys_bl616 #(.CORE_ID(2), .FREQ(21_484_000)) iosys (
     .bsram_read_data(bsram_read_data),
     .bsram_read_data_valid(bsram_read_data_valid),
     .bsram_read_data_ack(bsram_read_data_ack),
-    .bsram_mon_wr(bsram_wr)
+    .bsram_mon_wr(bsram_wr),
+    .bsram_mon_addr(BSRAM_ADDR)
 `endif
 );
 
