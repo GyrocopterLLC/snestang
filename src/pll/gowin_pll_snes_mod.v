@@ -130,8 +130,10 @@ defparam PLL_inst.CLKOUT0_PE_COARSE = 0;
 defparam PLL_inst.CLKOUT0_PE_FINE = 0;
 defparam PLL_inst.CLKOUT1_PE_COARSE = 0;
 defparam PLL_inst.CLKOUT1_PE_FINE = 0;
-defparam PLL_inst.CLKOUT2_PE_COARSE = 11;
-defparam PLL_inst.CLKOUT2_PE_FINE = 7;
+// SDRAM chip clock phase, set by hand: 13 5/8 of 19 VCO cycles = 11.122ns = 258.2 degrees.
+// Centred for the I/O registers in console.cst. If it changes, update fclk_p in console_138k.sdc.
+defparam PLL_inst.CLKOUT2_PE_COARSE = 13;
+defparam PLL_inst.CLKOUT2_PE_FINE = 5;
 defparam PLL_inst.CLKOUT3_PE_COARSE = 0;
 defparam PLL_inst.CLKOUT3_PE_FINE = 0;
 defparam PLL_inst.CLKOUT4_PE_COARSE = 0;

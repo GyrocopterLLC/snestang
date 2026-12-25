@@ -57,3 +57,23 @@ set_multicycle_path 1 -hold -start -from [get_clocks {fclk}] -to [get_clocks {mc
 set_false_path -from [get_regs {iosys/toast_cfg_*}] -to [get_regs {iosys/toast_xd_*}]
 //set_false_path -from [get_regs {main/SNES/smp/CPUO*}] -to [get_regs {sdram/dq_out*}]
 
+
+// ---------------- SDRAM I/O (Winbond W9825G6KH-6, CL2, 64.474 MHz) ----------------
+// Datasheet: tAC (CL2) 6.0ns max, tOH 3.0ns min, input setup 1.5ns, input hold 0.8ns.
+// fclk_p is PLL CLKOUT2 (13 coarse + 5 fine = 11.122ns = 258.2 degrees after fclk). It is defined
+// at the PLL output, so the delays below also carry sys_clk -> PLL (no source latency is
+// given to it, fclk has 5.367 slow / 2.594 fast) and PLL -> O_sdram_clk pad (global route + OBUF,
+// 5.966 slow / 3.854 fast). Total 11.333ns slow corner, 6.448ns fast corner.
+create_generated_clock -name fclk_p -source [get_ports {sys_clk}] -master_clock sys_clk -divide_by 38 -multiply_by 49 -phase 258.2 [get_pins {pll_snes/u_pll/PLL_inst/CLKOUT2}]
+// Writes/commands: max = 1.5 - 11.333, min = -(0.8 + 6.448)
+set_output_delay -clock fclk_p -max -9.833 [get_ports {O_sdram_addr[0] O_sdram_addr[1] O_sdram_addr[2] O_sdram_addr[3] O_sdram_addr[4] O_sdram_addr[5] O_sdram_addr[6] O_sdram_addr[7] O_sdram_addr[8] O_sdram_addr[9] O_sdram_addr[10] O_sdram_addr[11] O_sdram_addr[12] O_sdram_ba[0] O_sdram_ba[1] O_sdram_dqm[0] O_sdram_dqm[1] O_sdram_cs_n O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
+set_output_delay -clock fclk_p -min -7.248 [get_ports {O_sdram_addr[0] O_sdram_addr[1] O_sdram_addr[2] O_sdram_addr[3] O_sdram_addr[4] O_sdram_addr[5] O_sdram_addr[6] O_sdram_addr[7] O_sdram_addr[8] O_sdram_addr[9] O_sdram_addr[10] O_sdram_addr[11] O_sdram_addr[12] O_sdram_ba[0] O_sdram_ba[1] O_sdram_dqm[0] O_sdram_dqm[1] O_sdram_cs_n O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
+// Reads: max = 11.333 + tAC + 0.5 board round trip, min = 6.448 + tOH. Sampled at the second fclk
+// edge after the launching SDRAM clock edge. The default hold for that is the real hazard.
+set_input_delay -clock fclk_p -max 17.833 [get_ports {IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
+set_input_delay -clock fclk_p -min 9.448 [get_ports {IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
+set_multicycle_path 2 -setup -end -from [get_ports {IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}] -to [get_clocks {fclk}]
+report_timing -setup -to_clock [get_clocks {fclk_p}] -max_paths 25
+report_timing -hold -to_clock [get_clocks {fclk_p}] -max_paths 25
+report_timing -setup -from_clock [get_clocks {fclk_p}] -max_paths 25
+report_timing -hold -from_clock [get_clocks {fclk_p}] -max_paths 25

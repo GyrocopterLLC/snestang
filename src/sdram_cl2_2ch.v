@@ -278,9 +278,22 @@ always @(posedge clk) begin
         setup <= 0;
     end else begin
         // defaults
-        dq_oen <= 1'b1;
+        dq_oen <= 1;
         SDRAM_DQM <= 2'b11;
         cmd <= CMD_NOP; 
+
+        // Address. Every state loads a value: a "hold" would need a feedback path from the register
+        // into the fabric, and then it can't be placed in the I/O block. Don't care with CMD_NOP.
+        if (~normal)
+            a <= cycle[T_RP+T_RC+T_RC] ? {2'b0, MODE_REG} : 13'h400;    // A10: precharge all
+        else if (cycle[0])
+            a <= next_addr[0][22:10];                       // bank 0/1 row
+        else if (cycle[1])
+            a <= { 4'b0010, addr_latch[0][9:1] };           // bank 0/1 column, auto precharge
+        else if (cycle[2])
+            a <= next_addr[1][22:10];                       // bank 2 row
+        else
+            a <= { 4'b0010, addr_latch[1][9:1] };           // bank 2 column, auto precharge
 
         // wait 200 us on power-on
         if (~normal && ~setup && cfg_now) begin // wait 200 us on power-on
@@ -295,7 +308,6 @@ always @(posedge clk) begin
             if (cycle[0]) begin
                 // precharge all
                 cmd <= CMD_PreCharge;
-                a[10] <= 1'b1;
             end
             if (cycle[T_RP]) begin
                 // 1st AutoRefresh
@@ -308,7 +320,6 @@ always @(posedge clk) begin
             if (cycle[T_RP+T_RC+T_RC]) begin
                 // set register
                 cmd <= CMD_SetModeReg;
-                a[10:0] <= MODE_REG;
             end
             if (cycle[T_RP+T_RC+T_RC+T_MRD]) begin
                 setup <= 0;
@@ -329,7 +340,6 @@ always @(posedge clk) begin
     			port[0] <= next_port[0];
 	    		{ we_latch[0], oe_latch[0] } <= { next_we[0], next_oe[0] };
     			addr_latch[0] <= next_addr[0];
-	    		a <= next_addr[0][22:10];
                 SDRAM_BA <= next_addr[0][24:23];
                 din_latch[0] <= next_din[0];
                 ds[0] <= next_ds[0];
@@ -341,7 +351,6 @@ always @(posedge clk) begin
                 port[1] <= next_port[1];
                 { we_latch[1], oe_latch[1] } <= { next_we[1], next_oe[1] };
                 addr_latch[1] <= next_addr[1];
-                a <= next_addr[1][22:10];
                 SDRAM_BA <= 2'b10;
                 din_latch[1] <= next_din[1];
                 ds[1] <= next_ds[1];
@@ -364,7 +373,6 @@ always @(posedge clk) begin
                     SDRAM_DQM <= ~ds[0];
                 end else
                     SDRAM_DQM <= 2'b00;
-                a <= { 4'b0010, addr_latch[0][9:1] };  // auto precharge
                 SDRAM_BA <= addr_latch[0][24:23];                
             end
             if (cycle[1]) begin
@@ -385,7 +393,6 @@ always @(posedge clk) begin
                     SDRAM_DQM <= ~ds[1];
                 end else
                     SDRAM_DQM <= 2'b00;
-                a <= { 4'b0010, addr_latch[1][9:1] };  // auto precharge
 			    SDRAM_BA <= 2'b10;
             end
 
