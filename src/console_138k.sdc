@@ -31,13 +31,13 @@ set_multicycle_path 2 -hold -end -from [get_clocks {mclk}] -to [get_clocks {fclk
 set_multicycle_path 1 -setup -end -from [get_clocks {mclk}] -to [get_regs {sdram/clkref_r_* sdram/cycle_*}]
 set_multicycle_path 0 -hold -end -from [get_clocks {mclk}] -to [get_regs {sdram/clkref_r_* sdram/cycle_*}]
 
-// Except ARAM requests: aram_req, ARAM_ADDR, ARAM_D and aram_wr are sampled at the end of
-// cycle[2], which is 2 fclk after an mclk edge. These are the registers loaded there.
-// cmd/a are shared with bank 0/1, for which 2 is merely conservative.
-// port[1] and total_refresh are also loaded there but are optimized out (unused). Don't
-// list them: Gowin rejects the whole constraint (TA2003) if any pattern matches nothing.
-set_multicycle_path 2 -setup -end -from [get_clocks {mclk}] -to [get_regs {sdram/we_latch_1_* sdram/oe_latch_1_* sdram/addr_latch?1?_* sdram/din_latch?1?_* sdram/ds?1?_* sdram/aram_req_ack_* sdram/a_* sdram/cmd_* sdram/refresh_owed_*}]
-set_multicycle_path 1 -hold -end -from [get_clocks {mclk}] -to [get_regs {sdram/we_latch_1_* sdram/oe_latch_1_* sdram/addr_latch?1?_* sdram/din_latch?1?_* sdram/ds?1?_* sdram/aram_req_ack_* sdram/a_* sdram/cmd_* sdram/refresh_owed_*}]
+// cmd/a are also loaded at the end of cycle[2] (bank 2 slot, 2 fclk after an mclk edge). With
+// RAM_IN_FPGA nothing from mclk is used there any more, so 2 is merely conservative. Without
+// it, the ARAM request registers (we_latch_1, oe_latch_1, addr_latch[1], din_latch[1], ds[1],
+// aram_req_ack) exist and must be added here. Gowin rejects the whole constraint (TA2003) if
+// any pattern matches nothing.
+set_multicycle_path 2 -setup -end -from [get_clocks {mclk}] -to [get_regs {sdram/a_* sdram/cmd_* sdram/refresh_owed_*}]
+set_multicycle_path 1 -hold -end -from [get_clocks {mclk}] -to [get_regs {sdram/a_* sdram/cmd_* sdram/refresh_owed_*}]
 
 // sdram to SNES
 // The controller's 6-fclk loop is locked to clkref so that cycle[1] and cycle[4] start on an

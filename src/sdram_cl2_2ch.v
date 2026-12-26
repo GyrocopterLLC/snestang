@@ -61,8 +61,10 @@ module sdram_snes
     // SDRAM side interface
     inout  reg [15:0] SDRAM_DQ,
     output     [12:0] SDRAM_A,
-    output reg [1:0]  SDRAM_DQM,
-    output reg [1:0]  SDRAM_BA,
+    // Preserved: with only the ROM in SDRAM these become constant or equal to each other, and
+    // merged registers can't sit in the I/O blocks (INS_LOC in console.cst)
+    output reg [1:0]  SDRAM_DQM /* synthesis syn_preserve=1 */,
+    output reg [1:0]  SDRAM_BA /* synthesis syn_preserve=1 */,
     output            SDRAM_nCS,
     output            SDRAM_nWE,
     output            SDRAM_nRAS,
@@ -266,6 +268,19 @@ reg [7:0] bsram_dout_reg;
 // alone, like cpu_port0/1, rv_dout and aram_dout (2 fclk before the next mclk edge).
 assign bsram_dout = bsram_dout_reg;
 
+// Bank. Like the address below it loads a value in every state, or it can't be placed in the
+// I/O block. Don't care with CMD_NOP, 0 for the mode register.
+always @(posedge clk) begin
+    if (~normal)
+        SDRAM_BA <= 2'b00;
+    else if (cycle[0])
+        SDRAM_BA <= next_addr[0][24:23];                    // bank 0/1 activate
+    else if (cycle[1])
+        SDRAM_BA <= addr_latch[0][24:23];                   // bank 0/1 read/write
+    else
+        SDRAM_BA <= 2'b10;                                  // bank 2
+end
+
 //
 // SDRAM state machine
 //
@@ -340,7 +355,6 @@ always @(posedge clk) begin
     			port[0] <= next_port[0];
 	    		{ we_latch[0], oe_latch[0] } <= { next_we[0], next_oe[0] };
     			addr_latch[0] <= next_addr[0];
-                SDRAM_BA <= next_addr[0][24:23];
                 din_latch[0] <= next_din[0];
                 ds[0] <= next_ds[0];
                 if (next_port[0] != PORT_NONE) cmd <= CMD_BankActivate;
@@ -351,7 +365,6 @@ always @(posedge clk) begin
                 port[1] <= next_port[1];
                 { we_latch[1], oe_latch[1] } <= { next_we[1], next_oe[1] };
                 addr_latch[1] <= next_addr[1];
-                SDRAM_BA <= 2'b10;
                 din_latch[1] <= next_din[1];
                 ds[1] <= next_ds[1];
                 if (next_port[1] != PORT_NONE) begin 
@@ -373,7 +386,6 @@ always @(posedge clk) begin
                     SDRAM_DQM <= ~ds[0];
                 end else
                     SDRAM_DQM <= 2'b00;
-                SDRAM_BA <= addr_latch[0][24:23];                
             end
             if (cycle[1]) begin
                 case (port[0])
@@ -393,7 +405,6 @@ always @(posedge clk) begin
                     SDRAM_DQM <= ~ds[1];
                 end else
                     SDRAM_DQM <= 2'b00;
-			    SDRAM_BA <= 2'b10;
             end
 
             // read

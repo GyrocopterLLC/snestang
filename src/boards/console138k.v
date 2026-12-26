@@ -9,6 +9,10 @@
 
 `define BSRAM_SAVE
 
+// WRAM, ARAM and cartridge RAM (128 KB) in block RAM instead of SDRAM (src/snes_bram.v, 160 BSRAM blocks).
+// SDRAM then only holds the ROM.
+`define RAM_IN_FPGA
+
 // Fast ROM loading hardware (JTAG pin receiver, FIFO, debug counters, jtagsel control).
 // Comment out for a build without it; then also switch the project to src/boards/console_nofastrom.cst
 // and turn off Configuration > Dual-Purpose Pin > "Use JTAG as regular IO".

@@ -230,7 +230,11 @@ wire        WRAM_CE_N;
 wire        WRAM_OE_N;
 wire        WRAM_RD_N;
 wire        WRAM_WE_N;
+`ifdef RAM_IN_FPGA
+wire  [7:0] WRAM_SD_Q;                  // from block RAM
+`else
 wire  [7:0] WRAM_SD_Q = WRAM_ADDR[0] ? cpu_port1[15:8] : cpu_port1[7:0];
+`endif
 wire  [7:0] WRAM_Q;
 wire  [7:0] WRAM_D;
 wire        wram_rd = ~WRAM_CE_N & ~WRAM_RD_N;
@@ -257,7 +261,11 @@ wire        ARAM_CE_N;
 wire        ARAM_OE_N;
 wire        ARAM_WE_N;
 wire [15:0] aram_dout;
+`ifdef RAM_IN_FPGA
+wire  [7:0] ARAM_Q;                     // from block RAM
+`else
 wire  [7:0] ARAM_Q = ARAM_ADDR[0] ? aram_dout[15:8] : aram_dout[7:0];
+`endif
 wire  [7:0] ARAM_D;
 wire        aram_16 = 0;
 
@@ -338,7 +346,7 @@ parameter USE_GSU=0;
 // `endif
 
 
-// SDRAM for SNES ROM, WRAM and ARAM
+// SDRAM for SNES ROM. Also WRAM, BSRAM and ARAM, unless `RAM_IN_FPGA puts them in block RAM
 wire [15:0] cpu_port0;
 wire [15:0] cpu_port1;
 reg         cpu_port;
@@ -431,7 +439,8 @@ always @(posedge mclk) begin
             cpu_ds <= 2'b11;
             cpu_port <= 0;
         end
-        
+
+`ifndef RAM_IN_FPGA
         // WRAM read/write
         wram_rd_r <= wram_rd; wram_wr_r <= wram_wr;
         if ((wram_rd && WRAM_ADDR[16:1] != wram_addr_sd[16:1]) || (wram_rd & ~wram_rd_r) || (wram_wr & ~wram_wr_r)) begin
@@ -458,6 +467,7 @@ always @(posedge mclk) begin
             aram_req <= ~aram_req;
             aram_addr_sd <= ARAM_ADDR;
         end
+`endif
     end
 end
 `ifdef BSRAM_SAVE
@@ -537,12 +547,22 @@ sdram_snes sdram(
     .cpu_we(cpu_we), .cpu_ds(cpu_ds),
 
     // BSRAM accesses
+`ifdef RAM_IN_FPGA
+    .bsram_addr(20'd0), .bsram_dout(), .bsram_din(8'd0),
+    .bsram_req(1'b0), .bsram_req_ack(), .bsram_we(1'b0),
+`else
     .bsram_addr(bsram_addr), .bsram_dout(bsram_dout), .bsram_din(bsram_din),
     .bsram_req(bsram_req), .bsram_req_ack(), .bsram_we(bsram_wr),
+`endif
 
     // ARAM accesses
+`ifdef RAM_IN_FPGA
+    .aram_16(1'b0), .aram_addr(16'd0), .aram_din(16'd0),
+    .aram_dout(), .aram_req(1'b0), .aram_req_ack(), .aram_we(1'b0),
+`else
     .aram_16(aram_16), .aram_addr(ARAM_ADDR), .aram_din({ARAM_D, ARAM_D}), 
     .aram_dout(aram_dout), .aram_req(aram_req), .aram_req_ack(), .aram_we(aram_wr),
+`endif
 
 `ifdef SDRAM_3CH
     // VRAM accesses
@@ -552,7 +572,11 @@ sdram_snes sdram(
     .vram2_we(~vram2_we_n_old),  .vram2_din(vram2_din), .vram2_dout(VRAM2_Q),
 `endif
 
-`ifdef MCU_BL616
+`ifdef RAM_IN_FPGA
+    // saves use the second port of the cartridge RAM
+    .rv_addr(22'd0), .rv_din(16'd0), 
+    .rv_ds(2'b00), .rv_dout(), .rv_req(1'b0), .rv_req_ack(), .rv_we(1'b0)
+`elsif MCU_BL616
 `ifdef BSRAM_SAVE
     .rv_addr(rv_addr), .rv_din(rv_din), 
     .rv_ds(rv_ds), .rv_dout(rv_dout), .rv_req(rv_req), .rv_req_ack(rv_req_ack), .rv_we(rv_we)
@@ -578,6 +602,27 @@ vram vram(
     .vram1_din(VRAM1_D), .vram1_dout(VRAM1_Q), 
     .vram2_addr(VRAM2_ADDR[14:0]), .vram2_we(~VRAM2_WE_N & vram2_we_n_old),
     .vram2_din(VRAM2_D), .vram2_dout(VRAM2_Q)
+);
+`endif
+
+`ifdef RAM_IN_FPGA
+// WRAM, ARAM and cartridge RAM in block RAM, with the addresses straight from the SNES
+bram_sp #(.AW(17)) wram (
+    .clk(mclk), .addr(WRAM_ADDR), .we(wram_wr), .din(WRAM_D), .dout(WRAM_SD_Q)
+);
+bram_sp #(.AW(16)) aram (
+    .clk(mclk), .addr(ARAM_ADDR), .we(aram_wr), .din(ARAM_D), .dout(ARAM_Q)
+);
+cart_ram cart_ram (
+    .clk(mclk), .resetn(resetn),
+    .addr(BSRAM_ADDR[16:0]), .we(bsram_wr), .din(BSRAM_D), .dout(bsram_dout),
+`ifdef BSRAM_SAVE
+    .rv_addr(rv_addr[19:1]), .rv_din(rv_din), .rv_ds(rv_ds), .rv_dout(rv_dout),
+    .rv_req(rv_req), .rv_req_ack(rv_req_ack), .rv_we(rv_we)
+`else
+    .rv_addr(19'd0), .rv_din(16'd0), .rv_ds(2'b00), .rv_dout(),
+    .rv_req(1'b0), .rv_req_ack(), .rv_we(1'b0)
+`endif
 );
 `endif
 
