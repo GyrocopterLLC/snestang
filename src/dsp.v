@@ -663,7 +663,9 @@ always @(posedge CLK) begin : main_process
             end else if (DBG_REG[6:0] == 7'b1101101) begin // 6D: ESA
                 TESA <= DBG_DAT_IN;
             end
-        end else if (CE) begin 
+        // ENABLE matters: a CE in the mclk where the frame sync pause starts must not run this step,
+        // SUBSTEP doesn't advance then and the step would run again after the pause
+        end else if (ENABLE && CE) begin 
             if (SMP_EN_INT && SMP_A == 16'h00F3 && ~SMP_WE_N) begin
                 // $fdisplay(32'h80000002, "SMP reg[%08x] <= %08x", RI, SMP_DO);
                 if (RI[6:0] == 7'b1001100) begin            // $4C: KON
@@ -914,7 +916,7 @@ always @(posedge CLK) begin : main_process
                 end
                 FFC_CNT <= FFC_CNT + 1;
             end
-        end // if (CE)
+        end // if (ENABLE && CE)
 
         case (GS_STATE)
         GS_WAIT: begin
