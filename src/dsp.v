@@ -730,7 +730,7 @@ always @(posedge CLK) begin : main_process
 
             IS_ENV2 : begin     // STEP 1.3, 4.3, 7.3, 10.3, 13.3, 16.3, 19.3, 30.3
                 BB_POS = {1'b0, INTERP_POS[INS.V][14:12]};
-                BB_POS0 = {1'b0, BB_POS + BRR_BUF_ADDR[INS.V] + 4'd1};
+                BB_POS0 = {1'b0, BB_POS} + {1'b0, BRR_BUF_ADDR[INS.V]} + 5'd1;     // up to 19
                 if (BB_POS0 > 11)
                     BB_POS0 = BB_POS0 - 12;
                 GTBL_ADDR <= {1'b0, ~INTERP_POS[INS.V][11:4]};
