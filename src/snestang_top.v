@@ -453,7 +453,7 @@ wire        sd_start;
 wire  [1:0] sd_op;
 wire [22:1] sd_addr;
 wire [15:0] sd_din, sa1_q0, sa1_q1;
-rom_ctl #(.USE_SA1(USE_SA1)) rom_ctl (
+rom_ctl #(.USE_SA1(USE_SA1 | USE_GSU)) rom_ctl (   // the GSU uses the SA-1's port and cache
     .mclk(mclk), .resetn(resetn), .loading(loading),
     .snes_new(rom_load | rom_read), .snes_we(rom_load), .snes_addr(rom_addr[22:1]),
     .snes_din({loader_do, loader_do_r}),

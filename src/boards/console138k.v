@@ -14,6 +14,8 @@
 `define RAM_IN_FPGA
 // SA-1 chip. Needs RAM_IN_FPGA.
 `define CHIP_SA1
+// SuperFX (GSU) chip. Needs RAM_IN_FPGA.
+`define CHIP_GSU
 
 // Fast ROM loading hardware (JTAG pin receiver, FIFO, debug counters, jtagsel control).
 // Comment out for a build without it; then also switch the project to src/boards/console_nofastrom.cst

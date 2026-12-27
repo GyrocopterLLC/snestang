@@ -24,6 +24,7 @@ module main (
 	output reg        ROM_WORD,
 
 	// SA-1 side ROM port
+	// ROM port of the coprocessor (SA-1 or GSU), which waits for SA1_ROM_RDY
 	output     [22:0] SA1_ROM_ADDR,
 	output            SA1_ROM_REQ,		// wants the word at SA1_ROM_ADDR
 	input             SA1_ROM_RDY,		// SA1_ROM_Q is that word
@@ -479,16 +480,19 @@ wire [7:0]  GSU_BSRAM_D;
 wire        GSU_BSRAM_CE_N;
 wire        GSU_BSRAM_OE_N;
 wire        GSU_BSRAM_WE_N;
-wire 		GSU_TURBO;
+wire [22:0] GSU_COP_ROM_ADDR;
+wire        GSU_COP_ROM_REQ;
 
 generate
 if (USE_GSU == 1'b1) begin
 
+// As with the SA-1 there are two ROM ports. The GSU uses the coprocessor port, the SNES has
+// ROM_ADDR/ROM_Q. The RAM is shared.
 GSUMap GSUMap
 (
 	.MCLK(MCLK),
 	.RST_N(RESET_N),
-	.ENABLE(1'b1),
+	.ENABLE(ENABLE),
 
 	.CA(CA),
 	.DI(DO),
@@ -509,8 +513,8 @@ GSUMap GSUMap
 
 	.IRQ_N(GSU_IRQ_N),
 
-	.ROM_ADDR(GSU_ROM_ADDR),
-	.ROM_Q(ROM_Q),
+	.ROM_ADDR(GSU_COP_ROM_ADDR), .ROM_Q(SA1_ROM_Q), .ROM_REQ(GSU_COP_ROM_REQ), .ROM_RDY(SA1_ROM_RDY),
+	.SNES_ROM_ADDR(GSU_ROM_ADDR), .SNES_ROM_Q(ROM_Q),
 	.ROM_CE_N(GSU_ROM_CE_N),
 	.ROM_OE_N(GSU_ROM_OE_N),
 	.ROM_WORD(GSU_ROM_WORD),
@@ -527,10 +531,14 @@ GSUMap GSUMap
 	.ROM_MASK(ROM_MASK),
 	.BSRAM_MASK(RAM_MASK),
 
-	.TURBO(GSU_TURBO)
+	.TURBO(1'b0), .FASTROM(1'b1),
+	.SS_BUSY(1'b0), .SS_WR(1'b0), .SS_DO()
 );
-end else
-assign MAP_ACTIVE[2] = 0;
+end else begin
+	assign MAP_ACTIVE[2] = 0;
+	assign GSU_COP_ROM_ADDR = 0;
+	assign GSU_COP_ROM_REQ = 0;
+end
 endgenerate
 
 // assign GSU_ACTIVE = MAP_ACTIVE[2];
@@ -539,6 +547,10 @@ wire [7:0]  SA1_DO;
 wire        SA1_IRQ_N;
 wire [22:0] SA1_MAP_ROM_ADDR;
 wire        SA1_ROMSEL, SA1_SNES_ROMSEL;
+wire [22:0] SA1_COP_ROM_ADDR;
+wire        SA1_COP_ROM_REQ;
+assign      SA1_ROM_ADDR = MAP_ACTIVE[2] ? GSU_COP_ROM_ADDR : SA1_COP_ROM_ADDR;
+assign      SA1_ROM_REQ  = MAP_ACTIVE[2] ? GSU_COP_ROM_REQ : MAP_ACTIVE[3] & SA1_COP_ROM_REQ;
 wire        SA1_ROM_CE_N;
 wire        SA1_ROM_OE_N;
 wire        SA1_ROM_WORD;
@@ -566,7 +578,7 @@ SA1Map SA1Map
 `ifdef SIM_SA1ORIG
 	.ROM_ADDR(SA1_MAP_ROM_ADDR), .ROM_Q(ROM_Q),
 `else
-	.ROM_ADDR(SA1_ROM_ADDR), .ROM_Q(SA1_ROM_Q), .ROM_REQ(SA1_ROM_REQ), .ROM_RDY(SA1_ROM_RDY),
+	.ROM_ADDR(SA1_COP_ROM_ADDR), .ROM_Q(SA1_ROM_Q), .ROM_REQ(SA1_COP_ROM_REQ), .ROM_RDY(SA1_ROM_RDY),
 	.SNES_ROM_ADDR(SA1_MAP_ROM_ADDR), .SNES_ROM_Q(ROM_Q),
 `endif
 	.ROM_CE_N(SA1_ROM_CE_N), .ROM_OE_N(SA1_ROM_OE_N), .ROM_WORD(SA1_ROM_WORD),
@@ -582,8 +594,8 @@ SA1Map SA1Map
 assign SA1_ROM_CE = ENABLE & SA1_ROM_OE_N;      // MiSTer's ROM_RD_N is the SA-1 clock enable
 end else begin
 	assign MAP_ACTIVE[3] = 0;
-	assign SA1_ROM_ADDR = 0;
-	assign SA1_ROM_REQ = 0;
+	assign SA1_COP_ROM_ADDR = 0;
+	assign SA1_COP_ROM_REQ = 0;
 	assign SA1_ROM_CE = 0;
 end
 endgenerate

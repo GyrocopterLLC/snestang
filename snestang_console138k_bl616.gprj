@@ -84,6 +84,10 @@
         <File path="src/chip/SA1/SA1RAM.vhd" type="file.vhdl" enable="1"/>
         <File path="src/chip/SA1/SA1.vhd" type="file.vhdl" enable="1"/>
         <File path="src/chip/SA1/SA1Map.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/GSU/GSU_PKG.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/GSU/GSURAM.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/GSU/GSU.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/GSU/GSUMap.vhd" type="file.vhdl" enable="1"/>
         <File path="src/sdram_rom.v" type="file.verilog" enable="1"/>
         <File path="src/smc_parser.v" type="file.verilog" enable="1"/>
         <File path="src/smp.v" type="file.verilog" enable="1"/>
