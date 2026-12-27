@@ -21,32 +21,22 @@ create_generated_clock -name hclk5 -source [get_nets {clk27}] -master_clock clk2
 // hdmi pixel clock = tmds / 5 = 74.25 MHz
 create_generated_clock -name hclk -source [get_nets {clk27}] -master_clock clk27 -divide_by 20 -multiply_by 55 [get_nets {hclk}]
 
-// see start of sdram_snes.v for detailed timing of sdram
-// SNES to sdram, 3*fclk
+// see sdram_rom.v and rom_ctl.v (`RAM_IN_FPGA: the SDRAM only holds the ROM)
+// SNES to sdram: only used on the fclk edge that is also an mclk edge, 3*fclk
 set_multicycle_path 3 -setup -end -from [get_clocks {mclk}] -to [get_clocks {fclk}]
 set_multicycle_path 2 -hold -end -from [get_clocks {mclk}] -to [get_clocks {fclk}]
 
-// Except clkref (DOT_CLK_CE): it must be seen 1 fclk after the mclk edge, or the whole
-// slot loop shifts by one fclk and every budget below and above breaks.
-set_multicycle_path 1 -setup -end -from [get_clocks {mclk}] -to [get_regs {sdram/clkref_r_* sdram/cycle_*}]
-set_multicycle_path 0 -hold -end -from [get_clocks {mclk}] -to [get_regs {sdram/clkref_r_* sdram/cycle_*}]
-
-// cmd/a are also loaded at the end of cycle[2] (bank 2 slot, 2 fclk after an mclk edge). With
-// RAM_IN_FPGA nothing from mclk is used there any more, so 2 is merely conservative. Without
-// it, the ARAM request registers (we_latch_1, oe_latch_1, addr_latch[1], din_latch[1], ds[1],
-// aram_req_ack) exist and must be added here. Gowin rejects the whole constraint (TA2003) if
-// any pattern matches nothing.
-set_multicycle_path 2 -setup -end -from [get_clocks {mclk}] -to [get_regs {sdram/a_* sdram/cmd_* sdram/refresh_owed_*}]
-set_multicycle_path 1 -hold -end -from [get_clocks {mclk}] -to [get_regs {sdram/a_* sdram/cmd_* sdram/refresh_owed_*}]
+// Except mref, which marks the mclk edges: it must be seen 1 fclk after them
+set_multicycle_path 1 -setup -end -from [get_clocks {mclk}] -to [get_regs {sdram/mref_r_* sdram/ph_*}]
+set_multicycle_path 0 -hold -end -from [get_clocks {mclk}] -to [get_regs {sdram/mref_r_* sdram/ph_*}]
 
 // sdram to SNES
-// The controller's 6-fclk loop is locked to clkref so that cycle[1] and cycle[4] start on an
-// mclk edge. Read data (cpu_port0/1, bsram_dout, rv_dout at end of cycle[4]; aram_dout at
-// end of cycle[1]) and the cpu/bsram/rv acks (end of cycle[1]) are all loaded 1 fclk after
-// an mclk edge, so they have 2 fclk (31 ns) to reach the next mclk edge. 3 was too loose.
-// Only aram_req_ack (end of cycle[2]) has 1 fclk, and it is unconnected in snestang_top.
+// The first word (snes_q, sa1_q0) is loaded 1 fclk after an mclk edge and has 2 fclk to the next
+// one, the second word of an SA-1 read (sa1_q1) 1 fclk.
 set_multicycle_path 2 -setup -start -from [get_clocks {fclk}] -to [get_clocks {mclk}]
 set_multicycle_path 1 -hold -start -from [get_clocks {fclk}] -to [get_clocks {mclk}]
+set_multicycle_path 1 -setup -start -from [get_regs {sdram/sa1_q1_*}] -to [get_clocks {mclk}]
+set_multicycle_path 0 -hold -start -from [get_regs {sdram/sa1_q1_*}] -to [get_clocks {mclk}]
 
 // Last constraint takes precedence: PPU to sdram is even longer at 6 fclk cycles
 //set_multicycle_path 6 -setup -end -from [get_nets {main/SNES/PPU/BG*}] -to [get_clocks {fclk}]

@@ -23,6 +23,14 @@ module main (
 	output reg        ROM_WE_N,
 	output reg        ROM_WORD,
 
+	// SA-1 side ROM port
+	output     [22:0] SA1_ROM_ADDR,
+	output            SA1_ROM_REQ,		// wants the word at SA1_ROM_ADDR
+	input             SA1_ROM_RDY,		// SA1_ROM_Q is that word
+	input      [15:0] SA1_ROM_Q,
+	output            SA1_ROM_CE,		// SA-1 clock enable, the word is used in this mclk
+
+
 	output reg [19:0] BSRAM_ADDR,
 	output reg  [7:0] BSRAM_D,
 	input       [7:0] BSRAM_Q,
@@ -529,7 +537,8 @@ endgenerate
 
 wire [7:0]  SA1_DO;
 wire        SA1_IRQ_N;
-wire [22:0] SA1_ROM_ADDR;
+wire [22:0] SA1_MAP_ROM_ADDR;
+wire        SA1_ROMSEL, SA1_SNES_ROMSEL;
 wire        SA1_ROM_CE_N;
 wire        SA1_ROM_OE_N;
 wire        SA1_ROM_WORD;
@@ -542,52 +551,41 @@ wire        SA1_BSRAM_WE_N;
 generate
 if (USE_SA1 == 1'b1) begin
 
+// The SNES and the SA-1 have separate ROM ports: ROM_ADDR/ROM_Q is the SNES side,
+// SA1_ROM_* the SA-1 side (CPU, DMA, variable-length bit reader), which waits for SA1_ROM_RDY.
 SA1Map SA1Map
 (
-	.mclk(MCLK),
-	.rst_n(RESET_N),
+	.MCLK(MCLK), .RST_N(RESET_N), .ENABLE(ENABLE),
 
-	.ca(CA),
-	.di(DO),
-	.DO(SA1_DO),
-	.cpurd_n(CPURD_N),
-	.cpuwr_n(CPUWR_N),
+	.CA(CA), .DI(DO), .DO(SA1_DO), .CPURD_N(CPURD_N), .CPUWR_N(CPUWR_N),
+	.PA(PA), .PARD_N(PARD_N), .PAWR_N(PAWR_N),
+	.ROMSEL_N(ROMSEL_N), .RAMSEL_N(RAMSEL_N),
+	.SYSCLKF_CE(SYSCLKF_CE), .SYSCLKR_CE(SYSCLKR_CE), .REFRESH(REFRESH),
+	.PAL(PAL), .IRQ_N(SA1_IRQ_N),
 
-	.pa(PA),
-	.pard_n(PARD_N),
-	.pawr_n(PAWR_N),
+`ifdef SIM_SA1ORIG
+	.ROM_ADDR(SA1_MAP_ROM_ADDR), .ROM_Q(ROM_Q),
+`else
+	.ROM_ADDR(SA1_ROM_ADDR), .ROM_Q(SA1_ROM_Q), .ROM_REQ(SA1_ROM_REQ), .ROM_RDY(SA1_ROM_RDY),
+	.SNES_ROM_ADDR(SA1_MAP_ROM_ADDR), .SNES_ROM_Q(ROM_Q),
+`endif
+	.ROM_CE_N(SA1_ROM_CE_N), .ROM_OE_N(SA1_ROM_OE_N), .ROM_WORD(SA1_ROM_WORD),
 
-	.romsel_n(ROMSEL_N),
-	.ramsel_n(RAMSEL_N),
+	.BSRAM_ADDR(SA1_BSRAM_ADDR), .BSRAM_D(SA1_BSRAM_D), .BSRAM_Q(BSRAM_Q),
+	.BSRAM_CE_N(SA1_BSRAM_CE_N), .BSRAM_OE_N(SA1_BSRAM_OE_N), .BSRAM_WE_N(SA1_BSRAM_WE_N),
 
-	.sysclkf_ce(SYSCLKF_CE),
-	.sysclkr_ce(SYSCLKR_CE),
-	.refresh(REFRESH),
+	.MAP_ACTIVE(MAP_ACTIVE[3]), .MAP_CTRL(ROM_TYPE), .ROM_MASK(ROM_MASK), .BSRAM_MASK(RAM_MASK),
 
-	.pal(PAL),
-
-	.irq_n(SA1_IRQ_N),
-
-	.rom_addr(SA1_ROM_ADDR),
-	.rom_q(ROM_Q),
-	.rom_ce_n(SA1_ROM_CE_N),
-	.rom_oe_n(SA1_ROM_OE_N),
-	.rom_word(SA1_ROM_WORD),
-
-	.bsram_addr(SA1_BSRAM_ADDR),
-	.bsram_d(SA1_BSRAM_D),
-	.bsram_q(BSRAM_Q),
-	.bsram_ce_n(SA1_BSRAM_CE_N),
-	.bsram_oe_n(SA1_BSRAM_OE_N),
-	.bsram_we_n(SA1_BSRAM_WE_N),
-
-	.map_active(MAP_ACTIVE[3]),
-	.map_ctrl(ROM_TYPE),
-	.rom_mask(ROM_MASK),
-	.bsram_mask(RAM_MASK)
+	.SA1_P65_A(), .SA1_P65_DO(), .SA1_P65_RD_N(), .SA1_P65_WR_N(),
+	.SS_BUSY(1'b0), .SS_SA1_ROMSEL(SA1_ROMSEL), .SS_SNS_ROMSEL(SA1_SNES_ROMSEL)
 );
-end else
-assign MAP_ACTIVE[3] = 0;
+assign SA1_ROM_CE = ENABLE & SA1_ROM_OE_N;      // MiSTer's ROM_RD_N is the SA-1 clock enable
+end else begin
+	assign MAP_ACTIVE[3] = 0;
+	assign SA1_ROM_ADDR = 0;
+	assign SA1_ROM_REQ = 0;
+	assign SA1_ROM_CE = 0;
+end
 endgenerate
 
 wire [7:0]  SPC7110_DO;
@@ -778,7 +776,7 @@ always @(*) begin
 		begin
 			DI         = SA1_DO;
 			IRQ_N      = SA1_IRQ_N;
-			ROM_ADDR   = {1'b0,SA1_ROM_ADDR};
+			ROM_ADDR   = {1'b0,SA1_MAP_ROM_ADDR};
 			ROM_D      = 0;
 			ROM_CE_N   = SA1_ROM_CE_N;
 			ROM_OE_N   = SA1_ROM_OE_N;

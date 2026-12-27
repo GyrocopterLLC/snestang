@@ -225,6 +225,10 @@ wire [15:0] ROM_D;
 wire [15:0] ROM_Q;
 assign      ROM_Q = (ROM_WORD || ~ROM_ADDR[0]) ? cpu_port0 : { cpu_port0[7:0], cpu_port0[15:8] };
 
+wire [22:0] SA1_ROM_ADDR;
+wire        SA1_ROM_REQ, SA1_ROM_RDY, SA1_ROM_CE;
+wire [15:0] SA1_ROM_Q;
+
 wire [16:0] WRAM_ADDR;
 wire        WRAM_CE_N;
 wire        WRAM_OE_N;
@@ -334,6 +338,11 @@ parameter USE_DSPn=1;
 `else
 parameter USE_DSPn=0;
 `endif
+`ifdef CHIP_SA1
+parameter USE_SA1=1;
+`else
+parameter USE_SA1=0;
+`endif
 `ifdef CHIP_GSU
 parameter USE_GSU=1;
 `else
@@ -381,7 +390,7 @@ wire        DOT_CLK_CE;
 assign      O_sdram_clk = fclk_p;
 
 `ifndef DISABLE_SNES
-main #(.USE_DSPn(USE_DSPn), .USE_GSU(USE_GSU)) main (
+main #(.USE_DSPn(USE_DSPn), .USE_GSU(USE_GSU), .USE_SA1(USE_SA1)) main (
     .MCLK(mclk), .RESET_N(resetn & ~loading), .ENABLE(enable), 
     .SYSCLKF_CE(sysclkf_ce), .SYSCLKR_CE(sysclkr_ce), .REFRESH(refresh),
 
@@ -390,6 +399,9 @@ main #(.USE_DSPn(USE_DSPn), .USE_GSU(USE_GSU)) main (
     .ROM_ADDR(ROM_ADDR), .ROM_D(ROM_D), .ROM_Q(ROM_Q),
     .ROM_CE_N(ROM_CE_N), .ROM_OE_N(ROM_OE_N), .ROM_WE_N(ROM_WE_N),
     .ROM_WORD(ROM_WORD),
+
+    .SA1_ROM_ADDR(SA1_ROM_ADDR), .SA1_ROM_REQ(SA1_ROM_REQ), .SA1_ROM_RDY(SA1_ROM_RDY),
+    .SA1_ROM_Q(SA1_ROM_Q), .SA1_ROM_CE(SA1_ROM_CE),
 
     .BSRAM_ADDR(BSRAM_ADDR), .BSRAM_D(BSRAM_D),	.BSRAM_Q(BSRAM_Q),
     .BSRAM_CE_N(BSRAM_CE_N), .BSRAM_OE_N(BSRAM_OE_N), .BSRAM_WE_N(BSRAM_WE_N),
@@ -423,6 +435,51 @@ main #(.USE_DSPn(USE_DSPn), .USE_GSU(USE_GSU)) main (
 );
 `endif
 
+`ifdef RAM_IN_FPGA
+// The SDRAM only holds the ROM: rom_ctl decides on mclk what it does, sdram_rom does it on fclk
+wire        rom_load = loading & loader_do_valid & header_finished & loader_addr[0];
+reg         rom_valid;                  // cpu_port0 is (or will be) the word at rom_addr_sd
+wire        rom_read = ~loading & ~ROM_CE_N & (~rom_valid | rom_addr_sd[22:1] != rom_addr[22:1]);
+always @(posedge mclk) begin
+    if (~resetn | loading)
+        rom_valid <= 0;
+    else if (rom_read) begin
+        rom_valid <= 1;
+        rom_addr_sd <= rom_addr;
+    end
+end
+
+wire        sd_start;
+wire  [1:0] sd_op;
+wire [22:1] sd_addr;
+wire [15:0] sd_din, sa1_q0, sa1_q1;
+rom_ctl #(.USE_SA1(USE_SA1)) rom_ctl (
+    .mclk(mclk), .resetn(resetn), .loading(loading),
+    .snes_new(rom_load | rom_read), .snes_we(rom_load), .snes_addr(rom_addr[22:1]),
+    .snes_din({loader_do, loader_do_r}),
+    .sa1_addr(SA1_ROM_ADDR[22:1]), .sa1_req(SA1_ROM_REQ), .sa1_rdy(SA1_ROM_RDY), .sa1_q(SA1_ROM_Q),
+    .sdram_busy(sdram_busy), .start(sd_start), .start_op(sd_op), .start_addr(sd_addr),
+    .start_din(sd_din), .sdram_q0(sa1_q0), .sdram_q1(sa1_q1)
+);
+
+`ifdef VERILATOR
+sdram_rom_sim sdram (
+`else
+sdram_rom sdram (
+    .SDRAM_DQ(IO_sdram_dq), .SDRAM_A(O_sdram_addr), .SDRAM_BA(O_sdram_ba),
+    .SDRAM_nCS(O_sdram_cs_n), .SDRAM_nWE(O_sdram_wen_n), .SDRAM_nRAS(O_sdram_ras_n),
+    .SDRAM_nCAS(O_sdram_cas_n), .SDRAM_CKE(), .SDRAM_DQM(O_sdram_dqm),
+    .clk(fclk),
+`endif
+    .mclk(mclk), .resetn(resetn), .busy(sdram_busy),
+    .start(sd_start), .start_op(sd_op), .start_addr(sd_addr), .start_din(sd_din),
+    .snes_q(cpu_port0), .sa1_q0(sa1_q0), .sa1_q1(sa1_q1)
+);
+assign cpu_port1 = 0;
+`else
+assign SA1_ROM_RDY = 1'b0;              // no SA-1 without RAM_IN_FPGA
+assign SA1_ROM_Q = 16'd0;
+
 // Generate SDRAM signals
 always @(posedge mclk) begin
     if (~resetn) begin
@@ -440,7 +497,6 @@ always @(posedge mclk) begin
             cpu_port <= 0;
         end
 
-`ifndef RAM_IN_FPGA
         // WRAM read/write
         wram_rd_r <= wram_rd; wram_wr_r <= wram_wr;
         if ((wram_rd && WRAM_ADDR[16:1] != wram_addr_sd[16:1]) || (wram_rd & ~wram_rd_r) || (wram_wr & ~wram_wr_r)) begin
@@ -467,9 +523,9 @@ always @(posedge mclk) begin
             aram_req <= ~aram_req;
             aram_addr_sd <= ARAM_ADDR;
         end
-`endif
     end
 end
+`endif
 `ifdef BSRAM_SAVE
 wire [22:1] rv_addr;
 wire [15:0] rv_din;
@@ -533,6 +589,7 @@ always @(posedge mclk) begin
     end
 end
 
+`ifndef RAM_IN_FPGA
 sdram_snes sdram(
     .clk(fclk), .mclk(mclk), .clkref(DOT_CLK_CE), .resetn(resetn), .busy(sdram_busy),
 
@@ -547,22 +604,12 @@ sdram_snes sdram(
     .cpu_we(cpu_we), .cpu_ds(cpu_ds),
 
     // BSRAM accesses
-`ifdef RAM_IN_FPGA
-    .bsram_addr(20'd0), .bsram_dout(), .bsram_din(8'd0),
-    .bsram_req(1'b0), .bsram_req_ack(), .bsram_we(1'b0),
-`else
     .bsram_addr(bsram_addr), .bsram_dout(bsram_dout), .bsram_din(bsram_din),
     .bsram_req(bsram_req), .bsram_req_ack(), .bsram_we(bsram_wr),
-`endif
 
     // ARAM accesses
-`ifdef RAM_IN_FPGA
-    .aram_16(1'b0), .aram_addr(16'd0), .aram_din(16'd0),
-    .aram_dout(), .aram_req(1'b0), .aram_req_ack(), .aram_we(1'b0),
-`else
     .aram_16(aram_16), .aram_addr(ARAM_ADDR), .aram_din({ARAM_D, ARAM_D}), 
     .aram_dout(aram_dout), .aram_req(aram_req), .aram_req_ack(), .aram_we(aram_wr),
-`endif
 
 `ifdef SDRAM_3CH
     // VRAM accesses
@@ -572,11 +619,7 @@ sdram_snes sdram(
     .vram2_we(~vram2_we_n_old),  .vram2_din(vram2_din), .vram2_dout(VRAM2_Q),
 `endif
 
-`ifdef RAM_IN_FPGA
-    // saves use the second port of the cartridge RAM
-    .rv_addr(22'd0), .rv_din(16'd0), 
-    .rv_ds(2'b00), .rv_dout(), .rv_req(1'b0), .rv_req_ack(), .rv_we(1'b0)
-`elsif MCU_BL616
+`ifdef MCU_BL616
 `ifdef BSRAM_SAVE
     .rv_addr(rv_addr), .rv_din(rv_din), 
     .rv_ds(rv_ds), .rv_dout(rv_dout), .rv_req(rv_req), .rv_req_ack(rv_req_ack), .rv_we(rv_we)
@@ -590,6 +633,7 @@ sdram_snes sdram(
     .rv_ds(rv_ds), .rv_dout(rv_dout), .rv_req(rv_req), .rv_req_ack(rv_req_ack), .rv_we(rv_wstrb != 0)
 `endif
 );
+`endif
 
 `ifndef SDRAM_3CH
 // FPGA block RAM for SNES VRAM 
@@ -606,7 +650,8 @@ vram vram(
 `endif
 
 `ifdef RAM_IN_FPGA
-// WRAM, ARAM and cartridge RAM in block RAM, with the addresses straight from the SNES
+// WRAM, ARAM and cartridge RAM in block RAM, with the addresses straight from the SNES.
+// Saves use the second port of the cartridge RAM.
 bram_sp #(.AW(17)) wram (
     .clk(mclk), .addr(WRAM_ADDR), .we(wram_wr), .din(WRAM_D), .dout(WRAM_SD_Q)
 );

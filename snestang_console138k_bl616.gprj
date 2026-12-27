@@ -72,7 +72,19 @@
         <File path="src/ppucgram.v" type="file.verilog" enable="1"/>
         <File path="src/ppuhoam.v" type="file.verilog" enable="1"/>
         <File path="src/ppuoam.v" type="file.verilog" enable="1"/>
-        <File path="src/sdram_cl2_2ch.v" type="file.verilog" enable="1"/>
+        <File path="src/rom_ctl.v" type="file.verilog" enable="1"/>
+        <File path="src/chip/SA1/P65816_pkg.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/BCDAdder.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/AddSubBCD.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/ALU.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/AddrGen.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/MCode.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/P65C816.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/SA1DIV.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/SA1RAM.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/SA1.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/chip/SA1/SA1Map.vhd" type="file.vhdl" enable="1"/>
+        <File path="src/sdram_rom.v" type="file.verilog" enable="1"/>
         <File path="src/smc_parser.v" type="file.verilog" enable="1"/>
         <File path="src/smp.v" type="file.verilog" enable="1"/>
         <File path="src/snes.v" type="file.verilog" enable="1"/>
