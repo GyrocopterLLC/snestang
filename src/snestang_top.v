@@ -639,12 +639,13 @@ sdram_snes sdram(
 // FPGA block RAM for SNES VRAM 
 // Address goes straight to the RAM (no vram*_addr_sd stage) so a read takes
 // one mclk, which Mode 7's two dependent reads per dot need. See vram.v.
-// Writes are strobed on the falling edge of WE_N, as for the SDRAM path.
+// Writes last as long as WE_N is low, so the last value counts: a DMA from the SA-1's
+// BW-RAM has its data ready only a few mclk into the write.
 vram vram(
     .clk(mclk), 
-    .vram1_addr(VRAM1_ADDR[14:0]), .vram1_we(~VRAM1_WE_N & vram1_we_n_old),
+    .vram1_addr(VRAM1_ADDR[14:0]), .vram1_we(~VRAM1_WE_N),
     .vram1_din(VRAM1_D), .vram1_dout(VRAM1_Q), 
-    .vram2_addr(VRAM2_ADDR[14:0]), .vram2_we(~VRAM2_WE_N & vram2_we_n_old),
+    .vram2_addr(VRAM2_ADDR[14:0]), .vram2_we(~VRAM2_WE_N),
     .vram2_din(VRAM2_D), .vram2_dout(VRAM2_Q)
 );
 `endif

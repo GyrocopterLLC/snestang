@@ -80,11 +80,11 @@ always @(posedge CLK) begin
         PAWR_N_OLD <= 1'b1;
     end else begin
         PAWR_N_OLD <= PAWR_N;
-        if (~PAWR_N && PAWR_N_OLD && CS && ~CS_N) begin
+        if (~PAWR_N && CS && ~CS_N) begin          // the last value counts, as for VRAM
             // $2140-2143
             // PA: CPUI[ 01xx_xxPA ]
             CPUI[PA] <= CPU_DI;
-            $fdisplay(32'h80000002, "APU: CPUI%d=%02x", PA[1:0], CPU_DI);
+            if (PAWR_N_OLD) $fdisplay(32'h80000002, "APU: CPUI%d=%02x", PA[1:0], CPU_DI);
         end
         if (SPC700_CE) begin
             if (SPC700_A == 16'h00F1 && ~SPC700_R_WN) begin
