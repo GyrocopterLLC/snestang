@@ -48,8 +48,8 @@ typedef logic [15:0] BgTileInfo_t [0:3];
 
 parameter [8:0] BG_FETCH_START		= 9'b000000000; 	// 0 
 parameter [8:0] BG_FETCH_END		= 9'b100001111; 	// (256+16)-1=271
-parameter [8:0] M7_FETCH_START		= 9'b000001111; 	// 15
-parameter [8:0] M7_FETCH_END		= 9'b100001110; 	// (15+256)-1=270
+parameter [8:0] M7_FETCH_START		= 9'b000010000; 	// 16 = SPR_GET_PIX_START: a dot's pixel is latched at the end of the same dot
+parameter [8:0] M7_FETCH_END		= 9'b100001111; 	// (16+256)-1=271
 parameter [8:0] M7_XY_LATCH			= 9'b000001011; 	// 11
 parameter [8:0] SPR_GET_PIX_START	= 9'b000010000; 	// 16 
 parameter [8:0] SPR_GET_PIX_END	    = 9'b100001111; 	// (16+256)-1=271
