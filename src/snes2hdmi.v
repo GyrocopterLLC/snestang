@@ -19,6 +19,8 @@ module snes2hdmi (
     output [7:0] overlay_x,
     output [7:0] overlay_y,
     input [14:0] overlay_color,
+    input toast,                // per-line: this line is in the toast band
+    input [1:0] toast_bg,       // toast background mode (quasi-static)
 
     input [15:0] audio_l,
     input [15:0] audio_r,
@@ -27,6 +29,12 @@ module snes2hdmi (
 
     // frame-sync pause happens during snes_refresh
     input snes_refresh,
+
+`ifdef EXTERNAL_AUDIO
+    // audio output for external audio
+    output audio_clk_o,
+    output [31:0] audio_sample_o,
+`endif
 
 	// video clocks
 	input clk_pixel,
@@ -176,6 +184,11 @@ module snes2hdmi (
     wire audio_full, audio_empty;
     wire [31:0] audio_sample;
 
+`ifdef EXTERNAL_AUDIO
+    assign audio_clk_o = clk_audio;
+    assign audio_sample_o = {audio_sample_word[0], audio_sample_word[1]};
+`endif
+
     always @(posedge clk_pixel) begin
         if (resetn) begin
             audio_rinc <= 0;
@@ -267,13 +280,40 @@ module snes2hdmi (
     end
 
     // calc rgb value to hdmi
+    // Toast background modes (toast_bg), see iosys_bl616.v command 0x24
+    //   0: black   1: none (font pixels only)   2: game dimmed to 1/2   3: game dimmed to 1/4
+    // Overlay background pixels are color 0 (textdisp COLOR_BACK), anything else is text/logo.
+    // The overlay color arrives late in the cycle, so register it first. The game pixel and
+    // active are delayed with it, so the whole picture moves by one HDMI pixel.
+    reg [14:0] overlay_color_r, game_px_r;
+    reg active_r;
     always @(posedge clk_pixel) begin
-        if (active) begin
-            if (overlay)
-                rgb <= {overlay_color[4:0],3'b0,overlay_color[9:5],3'b0,overlay_color[14:10],3'b0};       // BGR5 to RGB8
-            else
-                rgb <= {mem_portB_rdata[4:0], 3'b0, mem_portB_rdata[9:5], 3'b0, mem_portB_rdata[14:10], 3'b0};                
-        end else
+        overlay_color_r <= overlay_color;
+        game_px_r <= mem_portB_rdata;
+        active_r <= active;
+    end
+
+    reg [14:0] px;
+    always @* begin
+        px = game_px_r;
+        if (overlay)
+            px = overlay_color_r;
+        else if (toast) begin
+            if (overlay_color_r != 15'd0)
+                px = overlay_color_r;
+            else case (toast_bg)
+                2'd0: px = 15'd0;
+                2'd1: px = game_px_r;
+                2'd2: px = (game_px_r >> 1) & 15'b01111_01111_01111;
+                2'd3: px = (game_px_r >> 2) & 15'b00111_00111_00111;
+            endcase
+        end
+    end
+
+    always @(posedge clk_pixel) begin
+        if (active_r)
+            rgb <= {px[4:0], 3'b0, px[9:5], 3'b0, px[14:10], 3'b0};     // BGR5 to RGB8
+        else
             rgb <= 24'h303030;
     end
 

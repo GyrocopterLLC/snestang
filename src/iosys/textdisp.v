@@ -1,6 +1,7 @@
 // 32x28 text display in 8x8 font, with a picorv32 register I/O interface
 // to print characters to the display.
 
+/*verilator lint_off WIDTH*/
 module textdisp(
 	input             clk,              // main logic clock
     input             hclk,             // hdmi clock
@@ -122,3 +123,4 @@ always @(posedge hclk) begin    // actual state machine
 end
 
 endmodule
+/*verilator lint_on WIDTH*/

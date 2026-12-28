@@ -663,7 +663,9 @@ always @(posedge CLK) begin : main_process
             end else if (DBG_REG[6:0] == 7'b1101101) begin // 6D: ESA
                 TESA <= DBG_DAT_IN;
             end
-        end else if (CE) begin 
+        // ENABLE matters: a CE in the mclk where the frame sync pause starts must not run this step,
+        // SUBSTEP doesn't advance then and the step would run again after the pause
+        end else if (ENABLE && CE) begin 
             if (SMP_EN_INT && SMP_A == 16'h00F3 && ~SMP_WE_N) begin
                 // $fdisplay(32'h80000002, "SMP reg[%08x] <= %08x", RI, SMP_DO);
                 if (RI[6:0] == 7'b1001100) begin            // $4C: KON
@@ -728,7 +730,7 @@ always @(posedge CLK) begin : main_process
 
             IS_ENV2 : begin     // STEP 1.3, 4.3, 7.3, 10.3, 13.3, 16.3, 19.3, 30.3
                 BB_POS = {1'b0, INTERP_POS[INS.V][14:12]};
-                BB_POS0 = {1'b0, BB_POS + BRR_BUF_ADDR[INS.V] + 4'd1};
+                BB_POS0 = {1'b0, BB_POS} + {1'b0, BRR_BUF_ADDR[INS.V]} + 5'd1;     // up to 19
                 if (BB_POS0 > 11)
                     BB_POS0 = BB_POS0 - 12;
                 GTBL_ADDR <= {1'b0, ~INTERP_POS[INS.V][11:4]};
@@ -780,7 +782,7 @@ always @(posedge CLK) begin : main_process
                     if (BRR_OFFS[VS.V] == 6) begin
                         if (TBRRHDR[0]) begin      // end bit ON
                             BRR_ADDR[VS.V] <= BRR_NEXT_ADDR;
-                            ENDX_BUF[VS.V] <= 1'b1;
+                            BRR_END[VS.V] <= 1'b1;  // merged into ENDX_BUF at VS_VOLR
                         end else 
                             BRR_ADDR[VS.V] <= BRR_ADDR[VS.V] + 9;
                     end
@@ -914,7 +916,7 @@ always @(posedge CLK) begin : main_process
                 end
                 FFC_CNT <= FFC_CNT + 1;
             end
-        end // if (CE)
+        end // if (ENABLE && CE)
 
         case (GS_STATE)
         GS_WAIT: begin

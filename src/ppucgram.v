@@ -22,6 +22,8 @@ gowin_dpb_cgram mem(.douta(q_a), .doutb(q_b), .clka(clock), .ocea(), .cea(1'b1),
 `else
 
 reg [14:0] mem [0:255];
+// Debug: write the final palette to cgram_final.hex when the sim ends
+final $writememh("cgram_final.hex", mem);
 reg [14:0] douta;
 reg [14:0] doutb;
 assign q_a = douta;

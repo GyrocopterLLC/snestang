@@ -1,3 +1,50 @@
+`ifdef USE_PLL_INIT
+
+module gowin_pll_27(
+    clkin,
+    init_clk,
+    clkout0
+);
+
+
+input clkin;
+input init_clk;
+output clkout0;
+wire lock;
+wire [5:0] icpsel;
+wire [2:0] lpfres;
+wire pll_lock;
+wire pll_rst;
+
+
+    gowin_pll_27_MOD u_pll(
+        .clkout0(clkout0),
+        .lock(pll_lock),
+        .clkin(clkin),
+        .reset(pll_rst),
+        .icpsel(icpsel),
+        .lpfres(lpfres),
+        .lpfcap(2'b00)
+    );
+
+
+    PLL_INIT u_pll_init(
+        .CLKIN(init_clk),
+        .I_RST(1'b0),
+        .O_RST(pll_rst),
+        .PLLLOCK(pll_lock),
+        .O_LOCK(lock),
+        .ICPSEL(icpsel),
+        .LPFRES(lpfres)
+    );
+    defparam u_pll_init.CLK_PERIOD = 20;
+    defparam u_pll_init.MULTI_FAC = 27;
+
+
+endmodule
+
+`else
+
 //Copyright (C)2014-2023 Gowin Semiconductor Corporation.
 //All rights reserved.
 //File Title: IP file
@@ -172,3 +219,5 @@ defparam PLL_inst.CLKOUT1_DT_STEP = 0;
 defparam PLL_inst.CLKOUT2_DT_STEP = 0;
 defparam PLL_inst.CLKOUT3_DT_STEP = 0;
 endmodule //gowin_pll_27
+
+`endif // USE_PLL_INIT

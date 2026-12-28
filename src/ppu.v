@@ -1105,12 +1105,12 @@ always @* begin : bg_addr_gen
     if (M7SEL[0] == 1'b0)
         M7_X = 9'(M7_SCREEN_X[7:0]);
     else
-        M7_X = 9'(signed'(~M7_SCREEN_X[7:0]));    // signed extension
+        M7_X = {1'b0, ~M7_SCREEN_X[7:0]};       // 255 - X, always positive
     
     if (M7SEL[1] == 1'b0)
         M7_Y = 9'(MOSAIC_Y);
     else
-        M7_Y = 9'(signed'(~MOSAIC_Y));            // signed extension
+        M7_Y = {1'b0, ~MOSAIC_Y};                // 255 - Y, always positive
 
     MPY = 24'(signed'(M7A) * signed'(M7B[15:8]));
 
@@ -1503,7 +1503,8 @@ always @(posedge CLK) begin : calc_sprite_range
                     
                     TILES_OAM_CNT <= TILES_OAM_CNT + 1;
                     TILES_CNT <= CUR_TILES_CNT + 1;
-                    if (CUR_TILES_CNT == W[5:3] || ((TILE_X + 8) >= 256 && OAM_OBJ_X != 256)) begin
+                    // The sum must wrap at 9 bits: a tile left of the screen (X = -8..-1) is not past the right edge
+                    if (CUR_TILES_CNT == W[5:3] || (9'(TILE_X + 9'd8) >= 9'd256 && OAM_OBJ_X != 9'd256)) begin
                         NEW_RANGE_CNT = RANGE_CNT - 1;
                         TILES_CNT <= 0;
                         RANGE_CNT <= NEW_RANGE_CNT;
@@ -1747,18 +1748,21 @@ cycle 1
 
 COLOR_OUT is available 2 H_CNT later.
 */
-always @* begin : pixel_render_addr_gen
-    reg [7:0] PAL1, PAL2, PAL3, PAL4, OBJ_PAL;
-    reg PRIO1, PRIO2, PRIO3, PRIO4;
-    reg [3:0] BGPR0EN, BGPR1EN;
-    reg OBJPR0EN, OBJPR1EN, OBJPR2EN, OBJPR3EN;
-    reg [1:0] OBJ_PRIO;
-    reg [5:0] win1, win2, win1en, win2en, bglog0, bglog1, winres;
-    reg [4:0] main_dis, sub_dis;
-    // reg [4:0] MATH_R, MATH_G, MATH_B;
-    // reg half; 
+// Locals of pixel_render_addr_gen, declared at module scope because Verilator 5.04x
+// fails on them inside the named block ("Internal Error: procedure in procedure").
+reg [7:0] PAL1, PAL2, PAL3, PAL4, OBJ_PAL;
+reg PRIO1, PRIO2, PRIO3, PRIO4;
+reg [3:0] BGPR0EN, BGPR1EN;
+reg OBJPR0EN, OBJPR1EN, OBJPR2EN, OBJPR3EN;
+reg [1:0] OBJ_PRIO;
+reg [5:0] win1, win2, win1en, win2en, bglog0, bglog1, winres;
+reg [4:0] main_dis, sub_dis;
+// reg [4:0] MATH_R, MATH_G, MATH_B;
+// reg half; 
 
-    integer i;
+integer i;
+
+always @* begin : pixel_render_addr_gen
 
     if (WINDOW_X >= WH0 && WINDOW_X <= WH1) 
         win1 =  ~({WOBJSEL[4],WOBJSEL[0],W34SEL[4],W34SEL[0],W12SEL[4],W12SEL[0]});   
@@ -2332,5 +2336,16 @@ assign V224 =  ~OVERSCAN;
 
 assign FIELD_OUT = FIELD;
 assign INTERLACE = BGINTERLACE;
+
+`ifdef VERILATOR
+// Debug: +cgramlog prints every CGRAM write. "addr" is the RAM address actually
+// written; it differs from cgadd when a write lands during rendering.
+reg cgram_log;
+initial cgram_log = $test$plusargs("cgramlog");
+always @(posedge CLK)
+    if (cgram_log && CGRAM_WE)
+        $display("CGW addr=%02x cgadd=%02x d=%04x math=%0d fblank=%0d v=%0d h=%0d",
+                 CGRAM_ADDR, CGADD[8:1], CGRAM_D, BG_MATH, FORCE_BLANK, V_CNT, H_CNT);
+`endif
 
 endmodule

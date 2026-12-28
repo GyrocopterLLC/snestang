@@ -48,8 +48,8 @@ typedef logic [15:0] BgTileInfo_t [0:3];
 
 parameter [8:0] BG_FETCH_START		= 9'b000000000; 	// 0 
 parameter [8:0] BG_FETCH_END		= 9'b100001111; 	// (256+16)-1=271
-parameter [8:0] M7_FETCH_START		= 9'b000001111; 	// 15
-parameter [8:0] M7_FETCH_END		= 9'b100001110; 	// (15+256)-1=270
+parameter [8:0] M7_FETCH_START		= 9'b000010000; 	// 16 = SPR_GET_PIX_START: a dot's pixel is latched at the end of the same dot
+parameter [8:0] M7_FETCH_END		= 9'b100001111; 	// (16+256)-1=271
 parameter [8:0] M7_XY_LATCH			= 9'b000001011; 	// 11
 parameter [8:0] SPR_GET_PIX_START	= 9'b000010000; 	// 16 
 parameter [8:0] SPR_GET_PIX_END	    = 9'b100001111; 	// (16+256)-1=271
@@ -131,12 +131,15 @@ endfunction
 //         return 4'b0;
 // endfunction
 
-// Saturated add or sub
+// Saturated add or sub.
+// With half (color math /2) an add is (a+b)>>1, which always fits in 5 bits:
+// do not saturate before halving, or sums >= 32 come out as 31 instead of
+// sum/2 (seen as over-bright channels, e.g. lime-green rocks in Zelda's rain).
 function logic [4:0] AddSub(logic [4:0] a, logic [4:0] b, logic add, logic half);
     logic [5:0] temp;
     if (add) begin
         temp = {1'b0, a} + {1'b0, b};
-        if (temp[5])
+        if (temp[5] && ~half)
             temp = 6'b111111;
     end else begin
         temp = {1'b0, a} - {1'b0, b};
