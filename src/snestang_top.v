@@ -813,7 +813,9 @@ assign joy2_btns_ds2 = 12'h0;
 `endif // USB1
 
 `ifndef BOTH_USB1_AND_USB2_DEFINED
-    $error("For Full-Speed USB support, dual ports are required.");
+
+    error_For_Full_Speed_USB_support_dual_ports_are_required err_inst;
+
 `endif 
 
 `else  // not USB_FULL_SPEED
