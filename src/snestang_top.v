@@ -737,9 +737,11 @@ assign joy1_btns_ds2 = 12'h0;
 assign joy2_btns_ds2 = 12'h0;
 `endif
 
-`ifdef USB1
 `ifdef USB_FULL_SPEED
-wire clk60;
+`ifdef USB1
+`ifdef USB2
+    `define BOTH_USB1_AND_USB2_DEFINED
+    wire clk60;
     wire pll_lock_60;
     reg [1:0] usb_reset_sync;
     wire usb_reset;
@@ -758,110 +760,93 @@ wire clk60;
 
     wire usb_conerr;
     wire [1:0] usb_type;
+    wire [1:0] usb_connected;
     wire usb1_oe;
     wire usb1_dm_o, usb1_dp_o;
-    wire [9:0] usb1_rom_addr;
-    wire [3:0] usb1_rom_dout;
-    wire usb1_rom_en;
     wire game1_l, game1_r, game1_u, game1_d, game1_a, game1_b, game1_x, game1_y, game1_sel, game1_sta;
     wire [3:0] game1_extra; // {L2, L1, R2, R1}
+
+    wire usb_conerr2;
+    wire usb2_oe;
+    wire usb2_dm_o, usb2_dp_o;
+    wire game2_l, game2_r, game2_u, game2_d, game2_a, game2_b, game2_x, game2_y, game2_sel, game2_sta;
+    wire [3:0] game2_extra; // {L2, L1, R2, R1}
 
     assign usb1_dn = usb1_oe ? usb1_dm_o : 1'bz;
     assign usb1_dp = usb1_oe ? usb1_dp_o : 1'bz;
 
-    usb_hid_host #(.FULL_SPEED(1)) usb_hid_host (
-        .clk(clk60), .reset(usb_reset), .cs(1'b1),
-        .usb_dm_i(usb1_dn), .usb_dp_i(usb1_dp),
-        .usb_dm_o(usb1_dm_o), .usb_dp_o(usb1_dp_o), .usb_oe(usb1_oe),
-        .typ(usb_type), .full_report(),
-        .connerr(usb_conerr), .busy(),
-        .key_modifiers(),
-        .key_0(), .key_1(), .key_2(),
-        .key_3(), .key_4(), .key_5(),
-        .mouse_btn(), .mouse_dx(), .mouse_dy(),
-        .game_l(game1_l), .game_r(game1_r), .game_u(game1_u), .game_d(game1_d),
-        .game_a(game1_a), .game_b(game1_b), .game_x(game1_x), .game_y(game1_y),
-        .game_sel(game1_sel), .game_sta(game1_sta), .game_extra(game1_extra),
-        .dbg_hid_report(), .dbg_hid_regs(),
-        .rom_addr(usb1_rom_addr), .rom_dout(usb1_rom_dout), .rom_en(usb1_rom_en)
-    );
-
-    usb_hid_host_rom usb_rom_1 (
-        .clk(clk60), .addr(usb1_rom_addr), .dout(usb1_rom_dout), .en(usb1_rom_en)
-    );
-    // Rb Lb X A R L D U Sel Sta Y B
-    assign joy1_usb = {game1_extra[0], game1_extra[2], game1_x, game1_a, game1_r, game1_l, game1_d, game1_u, game1_sta, game1_sel, game1_y, game1_b};
-
-`else
-    wire clk12;
-    wire pll_lock_12;
-    wire usb_conerr;
-    wire [1:0] usb_type;
-    pll_12 pll12(.clkin(sys_clk), .clkout0(clk12), .lock(pll_lock_12));
-    usb_hid_host usb_hid_host (
-        .usbclk(clk12), .usbrst_n(pll_lock_12),
-        .usb_dm(usb1_dn), .usb_dp(usb1_dp),
-        .typ(usb_type), .conerr(usb_conerr),
-        .game_snes(joy1_usb)
-    );
-`endif
-`else
-assign joy1_usb = 12'h0;
-`endif
-
-`ifdef USB2
-`ifdef USB_FULL_SPEED
-
-    wire usb_conerr2;
-    wire [1:0] usb_type2;
-    wire usb2_oe;
-    wire usb2_dm_o, usb2_dp_o;
-    wire [9:0] usb2_rom_addr;
-    wire [3:0] usb2_rom_dout;
-    wire usb2_rom_en;
-    wire game2_l, game2_r, game2_u, game2_d, game2_a, game2_b, game2_x, game2_y, game2_sel, game2_sta;
-    wire [3:0] game2_extra; // {L2, L1, R2, R1}
-
     assign usb2_dn = usb2_oe ? usb2_dm_o : 1'bz;
     assign usb2_dp = usb2_oe ? usb2_dp_o : 1'bz;
 
-    usb_hid_host #(.FULL_SPEED(1)) usb_hid_host2 (
-        .clk(clk60), .reset(usb_reset), .cs(1'b1),
-        .usb_dm_i(usb2_dn), .usb_dp_i(usb2_dp),
-        .usb_dm_o(usb2_dm_o), .usb_dp_o(usb2_dp_o), .usb_oe(usb2_oe),
-        .typ(usb_type2), .full_report(),
-        .connerr(usb_conerr2), .busy(),
+
+    usb_hid_host #(.FULL_SPEED(1),.PORTS(2),.MEMORY_FILE("usb_hid_host/rom/usb_hid_host_rom.mem")) usb_hid_host (
+        .clk(clk60), .reset(usb_reset),
+        .usb_dm_i({usb2_dn, usb1_dn}),      .usb_dp_i({usb2_dp, usb1_dp}),
+        .usb_dm_o({usb2_dm_o, usb1_dm_o}),  .usb_dp_o({usb2_dp_o, usb1_dp_o}), 
+        .usb_oe({usb2_oe, usb1_oe}),
+        .typ(usb_type), .full_report(), .report_port(),
+        .connerr({usb_conerr2, usb_conerr}), .port_connected(usb_connected),
         .key_modifiers(),
         .key_0(), .key_1(), .key_2(),
         .key_3(), .key_4(), .key_5(),
         .mouse_btn(), .mouse_dx(), .mouse_dy(),
-        .game_l(game2_l), .game_r(game2_r), .game_u(game2_u), .game_d(game2_d),
-        .game_a(game2_a), .game_b(game2_b), .game_x(game2_x), .game_y(game2_y),
-        .game_sel(game2_sel), .game_sta(game2_sta), .game_extra(game2_extra),
-        .dbg_hid_report(), .dbg_hid_regs(),
-        .rom_addr(usb2_rom_addr), .rom_dout(usb2_rom_dout), .rom_en(usb2_rom_en)
+        .game_l({game2_l, game1_l}), .game_r({game2_r, game1_r}), .game_u({game2_u, game1_u}), .game_d({game2_d, game1_d}),
+        .game_a({game2_a, game1_a}), .game_b({game2_b, game1_b}), .game_x({game2_x, game1_x}), .game_y({game2_y, game1_y}),
+        .game_sel({game2_sel, game1_sel}), .game_sta({game2_sta, game1_sta}), .game_extra({game2_extra, game1_extra}),
+        .dbg_hid_report(), 
+        .rom_b_addr(11'b0),
+        .rom_b_din(8'b0),
+        .rom_b_dout(),
+        .rom_b_en(1'b0),
+        .rom_b_we(1'b0),
+        .rom_b_clk(1'b0)
     );
 
-    usb_hid_host_rom usb_rom_2 (
-        .clk(clk60), .addr(usb2_rom_addr), .dout(usb2_rom_dout), .en(usb2_rom_en)
-    );
     // Rb Lb X A R L D U Sel Sta Y B
+    assign joy1_usb = {game1_extra[0], game1_extra[2], game1_x, game1_a, game1_r, game1_l, game1_d, game1_u, game1_sta, game1_sel, game1_y, game1_b};
     assign joy2_usb = {game2_extra[0], game2_extra[2], game2_x, game2_a, game2_r, game2_l, game2_d, game2_u, game2_sta, game2_sel, game2_y, game2_b};
-`else
-    wire usb_conerr2;
-    wire [1:0] usb_type2;   
-    usb_hid_host usb_hid_host2 (
-        .usbclk(clk12), .usbrst_n(pll_lock_12),
-        .usb_dm(usb2_dn), .usb_dp(usb2_dp),
-        .game_snes(joy2_usb), .typ(usb_type2), .conerr(usb_conerr2)
-    );
-`endif
-`ifndef FASTROM_DEBUG_PINS
-assign led = ~{joy2_usb[1:0], usb_type2, usb_conerr2, usb_type, usb_conerr};
-`endif
-`else
-assign joy2_usb = 12'h0;
-`endif
+    
+    `ifndef FASTROM_DEBUG_PINS
+        assign led = ~{joy2_usb[1:0], usb_connected, usb_conerr2, usb_type, usb_conerr};
+    `endif
+`endif // USB2
+`endif // USB1
+
+`ifndef BOTH_USB1_AND_USB2_DEFINED
+    $error("For Full-Speed USB support, dual ports are required.");
+`endif 
+
+`else  // not USB_FULL_SPEED
+    `ifdef USB1
+        wire clk12;
+        wire pll_lock_12;
+        wire usb_conerr;
+        wire [1:0] usb_type;
+        pll_12 pll12(.clkin(sys_clk), .clkout0(clk12), .lock(pll_lock_12));
+        usb_hid_host usb_hid_host (
+            .usbclk(clk12), .usbrst_n(pll_lock_12),
+            .usb_dm(usb1_dn), .usb_dp(usb1_dp),
+            .typ(usb_type), .conerr(usb_conerr),
+            .game_snes(joy1_usb)
+        );
+    `else 
+        assign joy1_usb = 12'h0;
+    `endif // USB1
+    `ifdef USB2
+        wire usb_conerr2;
+        wire [1:0] usb_type2;   
+        usb_hid_host usb_hid_host2 (
+            .usbclk(clk12), .usbrst_n(pll_lock_12),
+            .usb_dm(usb2_dn), .usb_dp(usb2_dp),
+            .game_snes(joy2_usb), .typ(usb_type2), .conerr(usb_conerr2)
+        );
+    `ifndef FASTROM_DEBUG_PINS
+        assign led = ~{joy2_usb[1:0], usb_type2, usb_conerr2, usb_type, usb_conerr};
+    `endif
+    `else 
+        assign joy2_usb = 12'h0;
+    `endif // USB2
+`endif // USB_FULL_SPEED
 
 // output button presses to SNES
 controller_adapter joy1_adapter (
